@@ -115,18 +115,35 @@ jobs:
 
       - name: Build Tauri source
         working-directory: frontend
-        run: npx tauri build --debug --bundles nsis --config src-tauri/tauri.validation.conf.json
+        run: npx tauri build --debug --no-bundle --config src-tauri/tauri.validation.conf.json
 
-      - name: Validate generated artifact paths
+      - name: Validate generated desktop executable
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $bundle = Join-Path $env:GITHUB_WORKSPACE 'frontend/src-tauri/target/debug/bundle'
-          $installers = @(Get-ChildItem -LiteralPath $bundle -Recurse -File -Filter '*.exe' -ErrorAction Stop)
-          if ($installers.Count -eq 0) {
-            throw "No Windows installer artifacts found under $bundle"
+          $executable = Join-Path $env:GITHUB_WORKSPACE 'frontend/src-tauri/target/debug/OpenJarvis.exe'
+          if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+            throw "No Windows desktop executable found at $executable"
           }
-          $installers | Select-Object FullName,Length
+          function Assert-X64Pe([string] $Path) {
+            $bytes = [IO.File]::ReadAllBytes($Path)
+            if ($bytes.Length -lt 70 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+              throw "Invalid DOS header: $Path"
+            }
+            $offset = [BitConverter]::ToInt32($bytes, 0x3C)
+            if ($offset -lt 0 -or $offset + 6 -gt $bytes.Length) {
+              throw "Invalid PE offset: $Path"
+            }
+            if ([Text.Encoding]::ASCII.GetString($bytes, $offset, 4) -ne "PE`0`0") {
+              throw "Invalid PE signature: $Path"
+            }
+            $machine = [BitConverter]::ToUInt16($bytes, $offset + 4)
+            if ($machine -ne 0x8664) {
+              throw "Unexpected PE machine 0x{0:X4} in {1}" -f $machine, $Path
+            }
+          }
+          Assert-X64Pe $executable
+          Get-Item -LiteralPath $executable | Select-Object FullName,Length
 
       - name: Upload isolated validation artifacts
         uses: actions/upload-artifact@v4
@@ -136,6 +153,6 @@ jobs:
           retention-days: 7
           path: |
             windows-x64-runtime-sha256.txt
-            frontend/src-tauri/target/debug/bundle/**/*.exe
+            frontend/src-tauri/target/debug/OpenJarvis.exe
             frontend/src-tauri/binaries/ollama-x86_64-pc-windows-msvc.exe
             frontend/src-tauri/binaries/ollama-runtime-x86_64-pc-windows-msvc/**
