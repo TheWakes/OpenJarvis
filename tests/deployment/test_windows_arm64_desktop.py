@@ -146,9 +146,7 @@ def test_old_binary_only_cache_is_restaged(sidecar_download, target):
     result = download(script, env, target)
     assert result.returncode == 0, result.stderr
     assert binary.read_bytes() == pe_executable(0xAA64)
-    assert (
-        binaries / f"ollama-runtime-{target}/lib/ollama/llama-server.exe"
-    ).is_file()
+    assert (binaries / f"ollama-runtime-{target}/lib/ollama/llama-server.exe").is_file()
 
 
 def test_explicit_x64_target_wins_over_arm_host(sidecar_download):
