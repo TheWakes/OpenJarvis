@@ -121,7 +121,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $executable = Join-Path $env:GITHUB_WORKSPACE 'frontend/src-tauri/target/debug/OpenJarvis.exe'
+          $executable = Join-Path $env:GITHUB_WORKSPACE 'frontend/src-tauri/target/debug/openjarvis-desktop.exe'
           if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
             throw "No Windows desktop executable found at $executable"
           }
@@ -153,6 +153,6 @@ jobs:
           retention-days: 7
           path: |
             windows-x64-runtime-sha256.txt
-            frontend/src-tauri/target/debug/OpenJarvis.exe
+            frontend/src-tauri/target/debug/openjarvis-desktop.exe
             frontend/src-tauri/binaries/ollama-x86_64-pc-windows-msvc.exe
             frontend/src-tauri/binaries/ollama-runtime-x86_64-pc-windows-msvc/**
