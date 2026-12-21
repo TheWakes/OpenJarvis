@@ -15,6 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "frontend/src-tauri/scripts"
 ARM_TARGET = "aarch64-pc-windows-msvc"
+X64_TARGET = "x86_64-pc-windows-msvc"
 
 
 def pe_executable(machine: int) -> bytes:
@@ -89,14 +90,15 @@ def test_stages_arm64_runtime_even_from_emulated_git_bash(
     assert not (runtime / "ollama.exe").exists()
 
 
-def test_rejects_arm64_archive_without_inference_runtime(sidecar_download):
+@pytest.mark.parametrize("target", [ARM_TARGET, X64_TARGET])
+def test_rejects_windows_archive_without_inference_runtime(sidecar_download, target):
     script, archive, env = sidecar_download
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.writestr("ollama.exe", pe_executable(0xAA64))
-    result = download(script, env, ARM_TARGET)
+    result = download(script, env, target)
     assert result.returncode != 0
     assert "missing its lib/ollama" in result.stdout
-    assert not (script.parent.parent / "binaries" / f"ollama-{ARM_TARGET}.exe").exists()
+    assert not (script.parent.parent / "binaries" / f"ollama-{target}.exe").exists()
 
 
 def test_stages_arm64_runtime_without_unzip(sidecar_download, tmp_path):
@@ -134,25 +136,38 @@ def test_stages_arm64_runtime_without_unzip(sidecar_download, tmp_path):
     assert (runtime / "lib/ollama/ggml-cpu.dll").read_bytes() == b"CPU runtime"
 
 
-def test_old_binary_only_cache_is_restaged(sidecar_download):
+@pytest.mark.parametrize("target", [ARM_TARGET, X64_TARGET])
+def test_old_binary_only_cache_is_restaged(sidecar_download, target):
     script, _, env = sidecar_download
     binaries = script.parent.parent / "binaries"
     binaries.mkdir()
-    binary = binaries / f"ollama-{ARM_TARGET}.exe"
+    binary = binaries / f"ollama-{target}.exe"
     binary.write_bytes(b"old incomplete cache")
-    result = download(script, env, ARM_TARGET)
+    result = download(script, env, target)
     assert result.returncode == 0, result.stderr
     assert binary.read_bytes() == pe_executable(0xAA64)
-    assert (
-        binaries / f"ollama-runtime-{ARM_TARGET}/lib/ollama/llama-server.exe"
-    ).is_file()
+    assert (binaries / f"ollama-runtime-{target}/lib/ollama/llama-server.exe").is_file()
 
 
 def test_explicit_x64_target_wins_over_arm_host(sidecar_download):
-    script, _, env = sidecar_download
-    result = download(script, env, "x86_64-pc-windows-msvc")
+    script, archive, env = sidecar_download
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("ollama.exe", pe_executable(0x8664))
+        bundle.writestr("root.dll", b"root runtime")
+        bundle.writestr("lib/ollama/llama-server.exe", pe_executable(0x8664))
+        bundle.writestr("lib/ollama/ggml-cpu.dll", b"CPU runtime")
+    result = download(script, env, X64_TARGET)
     assert result.returncode == 0, result.stderr
     assert Path(env["TEST_URL"]).read_text().endswith("/ollama-windows-amd64.zip")
+    binaries = script.parent.parent / "binaries"
+    runtime = binaries / f"ollama-runtime-{X64_TARGET}"
+    assert (binaries / f"ollama-{X64_TARGET}.exe").read_bytes() == pe_executable(0x8664)
+    assert (runtime / "root.dll").read_bytes() == b"root runtime"
+    assert (runtime / "lib/ollama/llama-server.exe").read_bytes() == pe_executable(
+        0x8664
+    )
+    assert (runtime / "lib/ollama/ggml-cpu.dll").read_bytes() == b"CPU runtime"
+    assert not (runtime / "ollama.exe").exists()
 
 
 @pytest.mark.parametrize(
