@@ -1,0 +1,141 @@
+name: Windows x64 Source Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-x64-validation
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Use reviewed npm toolchain
+        shell: pwsh
+        run: npm install --global npm@11.19.0
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+
+      - name: Stage Windows x64 Ollama runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x frontend/src-tauri/scripts/download-ollama.sh
+          frontend/src-tauri/scripts/download-ollama.sh x86_64-pc-windows-msvc
+
+      - name: Validate staged runtime without execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = 'x86_64-pc-windows-msvc'
+          $binaries = Join-Path $PWD 'frontend/src-tauri/binaries'
+          $sidecar = Join-Path $binaries "ollama-$target.exe"
+          $runtime = Join-Path $binaries "ollama-runtime-$target"
+          $server = Join-Path $runtime 'lib/ollama/llama-server.exe'
+
+          function Assert-X64Pe([string] $Path) {
+            if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+              throw "Missing required executable: $Path"
+            }
+            $bytes = [IO.File]::ReadAllBytes($Path)
+            if ($bytes.Length -lt 70 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+              throw "Invalid DOS header: $Path"
+            }
+            $offset = [BitConverter]::ToInt32($bytes, 0x3C)
+            if ($offset -lt 0 -or $offset + 6 -gt $bytes.Length) {
+              throw "Invalid PE offset: $Path"
+            }
+            if ([Text.Encoding]::ASCII.GetString($bytes, $offset, 4) -ne "PE`0`0") {
+              throw "Invalid PE signature: $Path"
+            }
+            $machine = [BitConverter]::ToUInt16($bytes, $offset + 4)
+            if ($machine -ne 0x8664) {
+              throw "Unexpected PE machine 0x{0:X4} in {1}" -f $machine, $Path
+            }
+          }
+
+          Assert-X64Pe $sidecar
+          Assert-X64Pe $server
+          if (-not (Test-Path -LiteralPath $runtime -PathType Container)) {
+            throw "Missing runtime directory: $runtime"
+          }
+          $runtimeFiles = @(Get-ChildItem -LiteralPath $runtime -Recurse -File)
+          if ($runtimeFiles.Count -eq 0) {
+            throw "Runtime directory is empty: $runtime"
+          }
+
+          $manifest = Join-Path $env:GITHUB_WORKSPACE 'windows-x64-runtime-sha256.txt'
+          @($sidecar, $runtimeFiles.FullName) |
+            ForEach-Object { Get-FileHash -LiteralPath $_ -Algorithm SHA256 } |
+            Sort-Object Path |
+            ForEach-Object { "$($_.Hash)  $($_.Path.Substring($env:GITHUB_WORKSPACE.Length + 1))" } |
+            Set-Content -LiteralPath $manifest -Encoding ascii
+
+          "Validated files:"
+          Get-Content -LiteralPath $manifest
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Write validation Tauri configuration
+        working-directory: frontend
+        shell: pwsh
+        run: |
+          $config = @{
+            bundle = @{
+              externalBin = @('binaries/ollama')
+              resources = @{
+                'binaries/ollama-runtime-x86_64-pc-windows-msvc/' = './'
+              }
+            }
+          }
+          $config | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath 'src-tauri/tauri.validation.conf.json' -Encoding utf8
+
+      - name: Build Tauri source
+        working-directory: frontend
+        run: npx tauri build --debug --bundles nsis --config src-tauri/tauri.validation.conf.json
+
+      - name: Validate generated artifact paths
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:GITHUB_WORKSPACE 'frontend/src-tauri/target/debug/bundle'
+          $installers = @(Get-ChildItem -LiteralPath $bundle -Recurse -File -Filter '*.exe' -ErrorAction Stop)
+          if ($installers.Count -eq 0) {
+            throw "No Windows installer artifacts found under $bundle"
+          }
+          $installers | Select-Object FullName,Length
+
+      - name: Upload isolated validation artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-validation-${{ github.run_id }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            windows-x64-runtime-sha256.txt
+            frontend/src-tauri/target/debug/bundle/**/*.exe
+            frontend/src-tauri/binaries/ollama-x86_64-pc-windows-msvc.exe
+            frontend/src-tauri/binaries/ollama-runtime-x86_64-pc-windows-msvc/**
