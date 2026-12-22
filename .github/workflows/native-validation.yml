@@ -7,7 +7,7 @@ on:
         description: "Approved source commit to validate"
         required: true
         type: string
-        default: f81d19fa6d60efe6674deb997a8a341be8c6a3a
+        default: 8343dcaf54919c7545ab19c692273cada74e2f7d
 
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
       - name: Reject unapproved source
         env:
           SOURCE_REF: ${{ inputs.source_ref }}
-          APPROVED_SOURCE_SHA: f81d19fa6d60efe6674deb997a8a341be8c6a3a
+          APPROVED_SOURCE_SHA: 8343dcaf54919c7545ab19c692273cada74e2f7d
         run: |
           set -eu
           test "$SOURCE_REF" = "$APPROVED_SOURCE_SHA"
@@ -57,7 +57,7 @@ jobs:
           SOURCE_REF: ${{ inputs.source_ref }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:SOURCE_REF -ne 'f81d19fa6d60efe6674deb997a8a341be8c6a3a') {
+          if ($env:SOURCE_REF -ne '8343dcaf54919c7545ab19c692273cada74e2f7d') {
             throw 'Unapproved source reference'
           }
           if ((git rev-parse HEAD).Trim() -ne $env:SOURCE_REF) {
@@ -165,7 +165,7 @@ jobs:
           SOURCE_REF: ${{ inputs.source_ref }}
         run: |
           set -eu
-          test "$SOURCE_REF" = f81d19fa6d60efe6674deb997a8a341be8c6a3a
+          test "$SOURCE_REF" = 8343dcaf54919c7545ab19c692273cada74e2f7d
           test "$(git rev-parse HEAD)" = "$SOURCE_REF"
 
       - name: Set up Python 3.12
