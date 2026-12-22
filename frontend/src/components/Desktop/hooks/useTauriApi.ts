@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { apiFetch } from '../../../lib/api';
 
 /**
  * Detect whether we're running inside Tauri or in a browser.
@@ -27,7 +28,6 @@ async function browserFallback<T>(
   command: string,
   args: Record<string, unknown>,
 ): Promise<T> {
-  const apiUrl = (args.apiUrl as string) || 'http://localhost:8000';
   const urlMap: Record<string, string> = {
     check_health: '/health',
     fetch_energy: '/v1/telemetry/energy',
@@ -45,7 +45,7 @@ async function browserFallback<T>(
     throw new Error(`No browser fallback for command: ${command}`);
   }
 
-  const resp = await fetch(`${apiUrl}${path}`);
+  const resp = await apiFetch(path);
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status}: ${resp.statusText}`);
   }
