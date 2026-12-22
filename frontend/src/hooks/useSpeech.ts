@@ -10,6 +10,7 @@ export function useSpeech() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
+  const startGenerationRef = useRef(0);
 
   // Check if speech backend is available on mount
   useEffect(() => {
@@ -20,6 +21,7 @@ export function useSpeech() {
 
   const startRecording = useCallback(async (): Promise<void> => {
     setError(null);
+    const generation = ++startGenerationRef.current;
 
     if (!navigator.mediaDevices?.getUserMedia) {
       setError('Microphone not supported in this browser');
@@ -28,6 +30,10 @@ export function useSpeech() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (generation !== startGenerationRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
 
       const recorder = new MediaRecorder(stream);
@@ -41,6 +47,7 @@ export function useSpeech() {
       mediaRecorderRef.current = recorder;
       setState('recording');
     } catch (err) {
+      if (generation !== startGenerationRef.current) return;
       setError('Microphone access denied');
       setState('idle');
     }
@@ -80,12 +87,25 @@ export function useSpeech() {
     });
   }, []);
 
+  const cancelRecording = useCallback(() => {
+    startGenerationRef.current += 1;
+    mediaRecorderRef.current?.stop();
+    mediaRecorderRef.current = null;
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    chunksRef.current = [];
+    setState('idle');
+  }, []);
+
+  useEffect(() => cancelRecording, [cancelRecording]);
+
   return {
     state,
     error,
     available,
     startRecording,
     stopRecording,
+    cancelRecording,
     isRecording: state === 'recording',
     isTranscribing: state === 'transcribing',
   };
