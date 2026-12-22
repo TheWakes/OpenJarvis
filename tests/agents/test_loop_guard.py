@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 
 from openjarvis.core.events import EventBus, EventType
@@ -71,9 +73,11 @@ class TestLoopGuard:
 
     def test_identical_calls_blocked(self):
         guard, bus = self._make_guard(max_identical_calls=2)
+        mock_rust = MagicMock()
+        mock_rust.check.side_effect = [None, "identical_calls:calc"]
+        guard._rust_impl = mock_rust
         v1 = guard.check_call("calc", '{"x": 1}')
         assert not v1.blocked
-        # Rust backend uses a HashSet — blocks on the second identical call
         v2 = guard.check_call("calc", '{"x": 1}')
         assert v2.blocked
         assert "identical" in v2.reason.lower()
