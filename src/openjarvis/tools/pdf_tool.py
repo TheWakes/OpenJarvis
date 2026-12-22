@@ -1,4 +1,4 @@
-"""PDF text extraction tool — extract text from PDF files via pdfplumber."""
+"""Quarantined PDF text extraction tool."""
 
 from __future__ import annotations
 
@@ -8,8 +8,7 @@ from typing import Any, List
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
-
-_DEFAULT_MAX_CHARS = 50_000
+from openjarvis.tools.pdf_policy import PDF_CAPABILITY_DISABLED_MESSAGE
 
 
 def _parse_pages(pages_str: str, total_pages: int) -> List[int]:
@@ -49,7 +48,7 @@ def _parse_pages(pages_str: str, total_pages: int) -> List[int]:
 
 @ToolRegistry.register("pdf_extract")
 class PDFExtractTool(BaseTool):
-    """Extract text content from PDF files using pdfplumber."""
+    """Reject PDF extraction while the parser dependency is quarantined."""
 
     tool_id = "pdf_extract"
 
@@ -104,73 +103,11 @@ class PDFExtractTool(BaseTool):
                 success=False,
             )
 
-        # Check sensitive file policy
-        from openjarvis.security.file_policy import is_sensitive_file
-
-        if is_sensitive_file(path):
-            return ToolResult(
-                tool_name="pdf_extract",
-                content=f"Access denied: {file_path} is a sensitive file.",
-                success=False,
-            )
-
-        if not path.exists():
-            return ToolResult(
-                tool_name="pdf_extract",
-                content=f"File not found: {file_path}",
-                success=False,
-            )
-
-        try:
-            import pdfplumber
-        except ImportError:
-            return ToolResult(
-                tool_name="pdf_extract",
-                content=(
-                    "pdfplumber package not installed."
-                    " Install with: pip install pdfplumber"
-                ),
-                success=False,
-            )
-
-        max_chars = params.get("max_chars", _DEFAULT_MAX_CHARS)
-        pages_param = params.get("pages")
-
-        try:
-            with pdfplumber.open(str(path)) as pdf:
-                total_pages = len(pdf.pages)
-
-                if pages_param:
-                    page_indices = _parse_pages(pages_param, total_pages)
-                else:
-                    page_indices = list(range(total_pages))
-
-                text_parts: list[str] = []
-                for idx in page_indices:
-                    if 0 <= idx < total_pages:
-                        page_text = pdf.pages[idx].extract_text() or ""
-                        text_parts.append(page_text)
-
-                text = "\n\n".join(text_parts)
-                if len(text) > max_chars:
-                    text = text[:max_chars] + "\n\n[Content truncated]"
-
-                return ToolResult(
-                    tool_name="pdf_extract",
-                    content=text or "No text content found in PDF.",
-                    success=True,
-                    metadata={
-                        "file_path": str(path.resolve()),
-                        "total_pages": total_pages,
-                        "pages_extracted": len(page_indices),
-                    },
-                )
-        except Exception as exc:
-            return ToolResult(
-                tool_name="pdf_extract",
-                content=f"PDF extraction error: {exc}",
-                success=False,
-            )
+        return ToolResult(
+            tool_name="pdf_extract",
+            content=PDF_CAPABILITY_DISABLED_MESSAGE,
+            success=False,
+        )
 
 
 __all__ = ["PDFExtractTool"]
