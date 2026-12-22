@@ -12,6 +12,7 @@ Requires the ``colbert-ai`` and ``torch`` packages::
 from __future__ import annotations
 
 import uuid
+from functools import wraps
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
@@ -35,6 +36,71 @@ except ImportError as exc:
 from openjarvis.core.events import EventType, get_event_bus
 from openjarvis.core.registry import MemoryRegistry
 from openjarvis.tools.storage._stubs import MemoryBackend, RetrievalResult
+
+
+def _add_transformers_tied_weight_compatibility(model_class: Any) -> Any:
+    """Adapt ColBERT's generated wrapper to Transformers 5 tied-weight naming."""
+    if hasattr(model_class, "all_tied_weights_keys"):
+        return model_class
+
+    original_init = model_class.__init__
+
+    @wraps(original_init)
+    def compatible_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        original_init(self, *args, **kwargs)
+        if not hasattr(self, "all_tied_weights_keys"):
+            self.all_tied_weights_keys = dict(
+                getattr(self, "_tied_weights_keys", {}) or {}
+            )
+        for name in (
+            "_keys_to_ignore_on_load_missing",
+            "_keys_to_ignore_on_load_unexpected",
+        ):
+            value = getattr(self, name, None)
+            if isinstance(value, (list, tuple)):
+                setattr(self, name, set(value))
+
+    model_class.__init__ = compatible_init
+
+    original_move_missing = model_class._move_missing_keys_from_meta_to_device
+
+    @wraps(original_move_missing)
+    def compatible_move_missing(
+        self: Any,
+        missing_keys: Any,
+        device_map: Any,
+        device_mesh: Any,
+        hf_quantizer: Any,
+    ) -> None:
+        original_move_missing(
+            self,
+            set(missing_keys),
+            device_map,
+            device_mesh,
+            hf_quantizer,
+        )
+
+    model_class._move_missing_keys_from_meta_to_device = compatible_move_missing
+    return model_class
+
+
+def _ensure_transformers_tied_weight_compatibility() -> None:
+    """Keep ColBERT 0.2.22 compatible with Transformers 5.x model loading."""
+    from colbert.modeling import base_colbert
+
+    if getattr(base_colbert, "_openjarvis_transformers_compatibility", False):
+        return
+
+    original_factory = base_colbert.class_factory
+
+    @wraps(original_factory)
+    def compatible_factory(name_or_path: str) -> Any:
+        return _add_transformers_tied_weight_compatibility(
+            original_factory(name_or_path)
+        )
+
+    base_colbert.class_factory = compatible_factory
+    base_colbert._openjarvis_transformers_compatibility = True
 
 
 @MemoryRegistry.register("colbert")
@@ -81,6 +147,7 @@ class ColBERTMemory(MemoryBackend):
             Checkpoint as _Checkpoint,
         )
 
+        _ensure_transformers_tied_weight_compatibility()
         cfg = ColBERTConfig(
             doc_maxlen=512,
             query_maxlen=64,

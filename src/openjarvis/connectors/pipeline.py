@@ -21,6 +21,7 @@ from openjarvis.connectors._stubs import Attachment, Document
 from openjarvis.connectors.chunker import SemanticChunker
 from openjarvis.connectors.embeddings import OllamaEmbedder
 from openjarvis.connectors.store import KnowledgeStore
+from openjarvis.tools.pdf_policy import reject_pdf_processing
 
 
 def _namespace_thread_id(source: str, thread_id: Optional[str]) -> Optional[str]:
@@ -72,7 +73,7 @@ class IngestionPipeline:
         Soft upper-limit on chunk size passed to ``SemanticChunker``.
     attachment_store:
         Optional ``AttachmentStore`` for persisting attachment blobs and
-        extracting text from supported MIME types (PDF, plain text, etc.).
+        extracting text from supported MIME types (plain text, etc.).
         When ``None`` (default) attachments are silently ignored.
     embedder:
         Optional embedding client (e.g. ``OllamaEmbedder``). When provided,
@@ -117,18 +118,10 @@ class IngestionPipeline:
         """Extract text from an attachment.
 
         Returns the extracted text, or an empty string if the MIME type is
-        unsupported or extraction fails.
+        unsupported.
         """
         if att.mime_type == "application/pdf":
-            try:
-                import io
-
-                import pdfplumber
-
-                with pdfplumber.open(io.BytesIO(att.content)) as pdf:
-                    return "\n".join(page.extract_text() or "" for page in pdf.pages)
-            except Exception:  # noqa: BLE001
-                return ""
+            reject_pdf_processing()
         if att.mime_type in ("text/plain", "text/markdown", "text/csv"):
             return att.content.decode("utf-8", errors="replace")
         return ""
@@ -258,6 +251,9 @@ class IngestionPipeline:
                     if not att.content:
                         continue
 
+                    # Reject quarantined formats before persisting their bytes.
+                    extracted = self._extract_attachment_text(att)
+
                     # Persist the raw blob and obtain its SHA-256.
                     sha = self._attachment_store.store(
                         content=att.content,
@@ -266,8 +262,7 @@ class IngestionPipeline:
                         source_doc_id=doc.doc_id,
                     )
 
-                    # Extract searchable text and index it as additional chunks.
-                    extracted = self._extract_attachment_text(att)
+                    # Index extracted text as additional chunks.
                     if extracted:
                         att_chunks = self._chunker.chunk(
                             extracted,

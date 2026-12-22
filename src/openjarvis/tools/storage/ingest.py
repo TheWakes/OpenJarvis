@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 from xml.etree import ElementTree
 
+from openjarvis.tools.pdf_policy import reject_pdf_processing
 from openjarvis.tools.storage.chunking import Chunk, ChunkConfig, chunk_text
 
 # Directories to skip when walking a tree
@@ -97,8 +98,8 @@ def read_document(path: Path) -> Tuple[str, DocumentMeta]:
 
     Raises
     ------
-    ImportError
-        If the file is a PDF and ``pdfplumber`` is not installed.
+    PDFCapabilityDisabledError
+        If *path* is a PDF, because PDF processing is quarantined.
     FileNotFoundError
         If *path* does not exist.
     OSError
@@ -110,15 +111,7 @@ def read_document(path: Path) -> Tuple[str, DocumentMeta]:
     ftype = detect_file_type(path)
 
     if ftype == "pdf":
-        try:
-            import pdfplumber  # noqa: F401
-        except ImportError:
-            raise ImportError(
-                "PDF support requires pdfplumber. "
-                "Install it with: uv sync --extra memory-pdf"
-            ) from None
-
-        text = _read_pdf(path)
+        reject_pdf_processing()
     elif ftype == "docx":
         text = _read_docx(path)
     else:
@@ -201,16 +194,8 @@ def _looks_binary(path: Path) -> bool:
 
 
 def _read_pdf(path: Path) -> str:
-    """Extract text from a PDF via pdfplumber."""
-    import pdfplumber
-
-    pages: List[str] = []
-    with pdfplumber.open(path) as pdf:
-        for page in pdf.pages:
-            text = page.extract_text()
-            if text:
-                pages.append(text)
-    return "\n\n".join(pages)
+    """Reject direct PDF extraction while the parser is quarantined."""
+    reject_pdf_processing()
 
 
 def _should_skip_dir(name: str) -> bool:
@@ -311,7 +296,7 @@ def ingest_path(
             chunks = chunk_text(text, source=str(child), config=config)
             all_chunks.extend(chunks)
         except (ImportError, OSError):
-            # Skip files we can't read (e.g. PDF without pdfplumber,
+            # Skip files that cannot be read,
             # a corrupt .docx)
             continue
 
