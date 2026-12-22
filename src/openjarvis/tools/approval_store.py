@@ -283,6 +283,36 @@ class ApprovalStore:
             )
         self._conn.commit()
 
+    def update_status_if_current(
+        self,
+        action_id: str,
+        expected_status: str,
+        status: str,
+    ) -> bool:
+        """Atomically consume an action only when it has the expected status."""
+        now = datetime.now(timezone.utc).isoformat()
+        cur = self._conn.execute(
+            "UPDATE pending_actions SET status = ?, decision_at = ? "
+            "WHERE id = ? AND status = ? AND expires_at > ?",
+            (status, now, action_id, expected_status, now),
+        )
+        self._conn.commit()
+        return cur.rowcount == 1
+
+    def compare_and_set_status(
+        self,
+        action_id: str,
+        expected_status: str,
+        status: str,
+    ) -> bool:
+        """Atomically change an action status without allowing expiry bypasses."""
+        return self.update_status_if_current(action_id, expected_status, status)
+
+    def delete_action(self, action_id: str) -> None:
+        """Remove a queued action when task registration cannot complete."""
+        self._conn.execute("DELETE FROM pending_actions WHERE id = ?", (action_id,))
+        self._conn.commit()
+
     def expire_stale(self) -> int:
         """Mark past-TTL pending actions as expired. Returns count."""
         now = datetime.now(timezone.utc).isoformat()
