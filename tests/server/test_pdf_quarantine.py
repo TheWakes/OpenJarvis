@@ -11,7 +11,7 @@ from openjarvis.server.upload_router import (
     _ALLOWED_EXTENSIONS,
     _extract_text_from_pdf,
 )
-from openjarvis.tools.pdf_policy import PDFCapabilityDisabledError
+from openjarvis.tools import pdf_policy
 
 
 def test_pdf_upload_is_not_allowed() -> None:
@@ -19,7 +19,9 @@ def test_pdf_upload_is_not_allowed() -> None:
 
 
 def test_pdf_upload_parser_is_disabled() -> None:
-    with pytest.raises(PDFCapabilityDisabledError, match="temporarily disabled"):
+    with pytest.raises(
+        pdf_policy.PDFCapabilityDisabledError, match="temporarily disabled"
+    ):
         _extract_text_from_pdf(b"%PDF-1.4")
 
 
@@ -32,7 +34,9 @@ def test_pdf_attachment_ingestion_is_disabled(tmp_path) -> None:
         content=b"%PDF-1.4",
     )
 
-    with pytest.raises(PDFCapabilityDisabledError, match="temporarily disabled"):
+    with pytest.raises(
+        pdf_policy.PDFCapabilityDisabledError, match="temporarily disabled"
+    ):
         pipeline._extract_attachment_text(attachment)
 
 

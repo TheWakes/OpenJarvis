@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from openjarvis.tools.pdf_policy import PDFCapabilityDisabledError
+from openjarvis.tools import pdf_policy
 from openjarvis.tools.storage.ingest import (
     detect_file_type,
     ingest_path,
@@ -58,7 +58,9 @@ def test_read_document_utf8_fallback(tmp_path: Path):
 def test_read_document_pdf_is_quarantined(tmp_path: Path):
     p = tmp_path / "doc.pdf"
     p.write_bytes(b"%PDF-1.4 fake pdf content")
-    with pytest.raises(PDFCapabilityDisabledError, match="temporarily disabled"):
+    with pytest.raises(
+        pdf_policy.PDFCapabilityDisabledError, match="temporarily disabled"
+    ):
         read_document(p)
 
 
