@@ -415,13 +415,17 @@ def memory_index(req: MemoryIndexRequest, request: Request):
 def memory_delete(req: MemoryDeleteRequest, request: Request):
     """Delete all persisted memory only after explicit confirmation and audit."""
     if not req.confirm:
-        raise HTTPException(status_code=400, detail="Explicit memory deletion confirmation is required")
+        raise HTTPException(
+            status_code=400, detail="Explicit memory deletion confirmation is required"
+        )
     backend = _get_memory_backend(request)
     if backend is None:
         raise HTTPException(status_code=503, detail="Memory is not configured")
     audit_logger = getattr(request.app.state, "audit_logger", None)
     if audit_logger is None:
-        raise HTTPException(status_code=503, detail="Memory deletion audit persistence is unavailable")
+        raise HTTPException(
+            status_code=503, detail="Memory deletion audit persistence is unavailable"
+        )
     try:
         from openjarvis.security.types import SecurityEvent, SecurityEventType
 

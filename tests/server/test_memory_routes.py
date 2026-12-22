@@ -37,7 +37,9 @@ def make_app(*, audit=True):
 
 
 def test_memory_deletion_requires_explicit_confirmation():
-    response = TestClient(make_app()).request("DELETE", "/v1/memory", json={"confirm": False})
+    response = TestClient(make_app()).request(
+        "DELETE", "/v1/memory", json={"confirm": False}
+    )
 
     assert response.status_code == 400
 

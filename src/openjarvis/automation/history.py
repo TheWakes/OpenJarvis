@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import asdict
 from pathlib import Path
-from typing import Iterable
 
 from openjarvis.automation.orchestrator import AutomationState, TaskPlan
 from openjarvis.core.paths import get_config_dir
@@ -42,7 +40,6 @@ class TaskHistoryStore:
         self._conn.commit()
 
     def save(self, task: TaskPlan) -> None:
-        data = asdict(task)
         self._conn.execute(
             """
             INSERT OR REPLACE INTO automation_tasks

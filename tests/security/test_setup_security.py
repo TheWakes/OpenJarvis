@@ -68,9 +68,7 @@ class TestSetupSecurityEnabled:
 
         monkeypatch.setattr("openjarvis.security.audit.AuditLogger", _broken_audit)
 
-        with pytest.raises(
-            RuntimeError, match="Security audit logger initialization"
-        ):
+        with pytest.raises(RuntimeError, match="Security audit logger initialization"):
             setup_security(config, _make_mock_engine(), EventBus())
 
     @pytest.mark.parametrize("profile", ["", "personal"])
