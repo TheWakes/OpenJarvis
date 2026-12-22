@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-import pytest
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
+from openjarvis.automation.history import TaskHistoryStore
 from openjarvis.automation.orchestrator import (
     AutomationState,
     DuplicateTaskError,
     TaskOrchestrator,
 )
-from openjarvis.automation.history import TaskHistoryStore
 from openjarvis.tools.approval_store import ApprovalStore
 
 
@@ -39,6 +40,12 @@ class PersistenceFailure:
         return []
 
 
+def isolated(fn, timeout_seconds=30.0):
+    fn.isolated = True
+    fn.timeout_seconds = timeout_seconds
+    return fn
+
+
 def make_orchestrator(tmp_path, *, audit=None, allowed=True, history=None):
     return TaskOrchestrator(
         approval_store=ApprovalStore(str(tmp_path / "approvals.db")),
@@ -56,11 +63,13 @@ def test_consequential_task_requires_approval_and_can_run(tmp_path):
     assert task.state is AutomationState.AWAITING_APPROVAL
     assert task.approval_id
     orchestrator.approve(task.task_id)
-    result = orchestrator.run(task.task_id, lambda step: None)
+    result = orchestrator.run(task.task_id, isolated(lambda step: None))
 
     assert result.state is AutomationState.COMPLETED
     assert result.progress == 100
-    assert orchestrator._approval_store.get_action(task.approval_id).status == "executed"
+    assert (
+        orchestrator._approval_store.get_action(task.approval_id).status == "executed"
+    )
     assert [event.event_type.value for event in audit.events] == [
         "automation_task_created",
         "automation_approval_granted",
@@ -102,14 +111,19 @@ def test_cancel_prevents_execution(tmp_path):
     orchestrator.cancel(task.task_id)
 
     with pytest.raises(RuntimeError, match="not ready"):
-        orchestrator.run(task.task_id, lambda step: None)
+        orchestrator.run(task.task_id, isolated(lambda step: None))
 
 
 def test_retry_limit_fails_closed(tmp_path):
     orchestrator = make_orchestrator(tmp_path)
-    task = orchestrator.create("retry", [{"action": "inspect"}], consequential=False, retry_limit=1)
+    task = orchestrator.create(
+        "retry", [{"action": "inspect"}], consequential=False, retry_limit=1
+    )
 
-    result = orchestrator.run(task.task_id, lambda step: (_ for _ in ()).throw(RuntimeError("boom")))
+    result = orchestrator.run(
+        task.task_id,
+        isolated(lambda step: (_ for _ in ()).throw(RuntimeError("boom"))),
+    )
 
     assert result.state is AutomationState.FAILED
     assert result.retries == 2
@@ -120,7 +134,7 @@ def test_capability_denial_is_recorded(tmp_path):
     orchestrator = make_orchestrator(tmp_path, allowed=False)
     task = orchestrator.create("blocked", [{"action": "inspect"}], consequential=False)
 
-    result = orchestrator.run(task.task_id, lambda step: None)
+    result = orchestrator.run(task.task_id, isolated(lambda step: None))
 
     assert result.state is AutomationState.FAILED
     assert result.error == "Capability denied"
@@ -196,22 +210,64 @@ def test_audit_failure_does_not_consume_approval(tmp_path):
 def test_second_execution_is_rejected_after_completion(tmp_path):
     orchestrator = make_orchestrator(tmp_path)
     task = orchestrator.create("once", [{"action": "inspect"}], consequential=False)
-    executor = lambda step: None
 
-    orchestrator.run(task.task_id, executor)
+    def executor(step):
+        return None
+
+    orchestrator.run(task.task_id, isolated(executor))
     with pytest.raises(RuntimeError, match="not ready"):
-        orchestrator.run(task.task_id, executor)
+        orchestrator.run(task.task_id, isolated(executor))
 
 
 def test_denied_capability_never_calls_executor(tmp_path):
     orchestrator = make_orchestrator(tmp_path, allowed=False)
-    task = orchestrator.create("no filesystem", [{"action": "write"}], consequential=False)
+    task = orchestrator.create(
+        "no filesystem", [{"action": "write"}], consequential=False
+    )
     called = []
 
-    result = orchestrator.run(task.task_id, lambda step: called.append(step))
+    result = orchestrator.run(task.task_id, isolated(lambda step: called.append(step)))
 
     assert result.state is AutomationState.FAILED
     assert called == []
+
+
+def test_missing_executor_isolation_fails_closed(tmp_path):
+    orchestrator = make_orchestrator(tmp_path)
+    task = orchestrator.create(
+        "unsafe executor", [{"action": "write"}], consequential=False
+    )
+
+    result = orchestrator.run(task.task_id, lambda step: None)
+
+    assert result.state is AutomationState.FAILED
+    assert result.error == "Consequential execution requires an isolated executor"
+
+
+def test_step_timeout_fails_closed(tmp_path):
+    import time
+
+    orchestrator = make_orchestrator(tmp_path)
+    task = orchestrator.create("slow", [{"action": "inspect"}], consequential=False)
+
+    def slow(step):
+        time.sleep(2)
+
+    result = orchestrator.run(task.task_id, isolated(slow, timeout_seconds=1))
+
+    assert result.state is AutomationState.FAILED
+    assert "timed out" in result.error
+
+
+def test_cancellation_is_audited(tmp_path):
+    audit = Audit()
+    orchestrator = make_orchestrator(tmp_path, audit=audit)
+    task = orchestrator.create(
+        "cancel audit", [{"action": "inspect"}], consequential=False
+    )
+    orchestrator.cancel(task.task_id)
+
+    assert audit.events[-1].event_type.value == "automation_task_cancelled"
 
 
 def test_default_deny_is_required_for_real_policy_configuration(tmp_path):
@@ -259,7 +315,7 @@ def test_execution_history_failure_rolls_back_consumption(tmp_path):
     orchestrator._history_store = PersistenceFailure()
 
     with pytest.raises(OSError, match="history unavailable"):
-        orchestrator.run(task.task_id, lambda step: None)
+        orchestrator.run(task.task_id, isolated(lambda step: None))
 
     approval = orchestrator._approval_store.get_action(task.approval_id)
     assert approval is not None and approval.status == "approved"

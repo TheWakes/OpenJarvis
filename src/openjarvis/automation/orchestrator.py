@@ -11,6 +11,7 @@ import json
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any, Callable, Optional
@@ -21,8 +22,8 @@ from openjarvis.tools.approval_store import (
     STATUS_DENIED,
     STATUS_EXECUTED,
     STATUS_PENDING,
-    ApprovalStore,
     TIER_HIGH,
+    ApprovalStore,
 )
 
 
@@ -63,6 +64,7 @@ class TaskPlan:
 
 
 Executor = Callable[[dict[str, Any]], Any]
+DEFAULT_STEP_TIMEOUT_SECONDS = 30.0
 
 
 class TaskOrchestrator:
@@ -89,7 +91,9 @@ class TaskOrchestrator:
         if self._history_store is not None:
             for saved in self._history_store.load():
                 self._tasks[saved.task_id] = saved
-                self._dedupe[self._fingerprint(saved.description, saved.steps)] = saved.task_id
+                self._dedupe[self._fingerprint(saved.description, saved.steps)] = (
+                    saved.task_id
+                )
 
     def _audit(self, task: TaskPlan, action: str) -> None:
         if self._audit_logger is None:
@@ -102,6 +106,7 @@ class TaskOrchestrator:
             "execution_started": SecurityEventType.AUTOMATION_EXECUTION_STARTED,
             "execution_completed": SecurityEventType.AUTOMATION_EXECUTION_COMPLETED,
             "execution_failed": SecurityEventType.AUTOMATION_EXECUTION_FAILED,
+            "execution_cancelled": SecurityEventType.AUTOMATION_TASK_CANCELLED,
             "capability_denied": SecurityEventType.AUTOMATION_CAPABILITY_DENIED,
         }
         event = SecurityEvent(
@@ -140,7 +145,8 @@ class TaskOrchestrator:
         with self._lock:
             if self._capability_policy is None or self._audit_logger is None:
                 raise RuntimeError(
-                    "Automation audit persistence or capability configuration is unavailable"
+                    "Automation audit persistence or capability "
+                    "configuration is unavailable"
                 )
             if getattr(self._capability_policy, "_default_deny", True) is False:
                 raise RuntimeError("Automation requires default-deny capability policy")
@@ -276,6 +282,13 @@ class TaskOrchestrator:
                 raise RuntimeError("Task is not ready to run")
             if executor is None:
                 raise RuntimeError("No automation executor is configured")
+            if getattr(executor, "isolated", False) is not True:
+                task.state = AutomationState.FAILED
+                task.error = "Consequential execution requires an isolated executor"
+                self._audit(task, "execution_failed")
+                if self._history_store is not None:
+                    self._history_store.save(task)
+                return task
             if self._capability_policy is None or not self._capability_policy.check(
                 self._agent_id, task.capability, task.resource
             ):
@@ -285,12 +298,22 @@ class TaskOrchestrator:
                 if self._history_store is not None:
                     self._history_store.save(task)
                 return task
-            self._audit(task, "execution_started")
             if task.consequential:
-                if not task.approval_id or not self._approval_store.compare_and_set_status(
-                    task.approval_id, STATUS_APPROVED, STATUS_EXECUTED
+                if (
+                    not task.approval_id
+                    or not self._approval_store.compare_and_set_status(
+                        task.approval_id, STATUS_APPROVED, STATUS_EXECUTED
+                    )
                 ):
                     raise RuntimeError("Approval is missing, expired, or already used")
+            try:
+                self._audit(task, "execution_started")
+            except Exception:
+                if task.consequential and task.approval_id:
+                    self._approval_store.compare_and_set_status(
+                        task.approval_id, STATUS_EXECUTED, STATUS_APPROVED
+                    )
+                raise
             task.state = AutomationState.RUNNING
             try:
                 if self._history_store is not None:
@@ -311,7 +334,7 @@ class TaskOrchestrator:
                 attempts = 0
                 while True:
                     try:
-                        executor(step)
+                        self._run_step_with_timeout(executor, step)
                         break
                     except Exception as exc:
                         attempts += 1
@@ -328,3 +351,22 @@ class TaskOrchestrator:
         if self._history_store is not None:
             self._history_store.save(task)
         return task
+
+    @staticmethod
+    def _run_step_with_timeout(executor: Executor, step: dict[str, Any]) -> None:
+        timeout = float(
+            getattr(executor, "timeout_seconds", DEFAULT_STEP_TIMEOUT_SECONDS)
+        )
+        if timeout <= 0 or timeout > 300:
+            raise RuntimeError("Executor timeout must be between 0 and 300 seconds")
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="isolated-step")
+        future = pool.submit(executor, step)
+        try:
+            future.result(timeout=timeout)
+        except TimeoutError as exc:
+            future.cancel()
+            raise RuntimeError(
+                f"Execution timed out after {timeout:.0f} seconds"
+            ) from exc
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)

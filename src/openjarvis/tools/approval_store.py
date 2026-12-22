@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -34,6 +35,9 @@ STATUS_APPROVED = "approved"
 STATUS_DENIED = "denied"
 STATUS_EXPIRED = "expired"
 STATUS_EXECUTED = "executed"
+STATUS_CLAIMED = "claimed"
+STATUS_FAILED = "failed"
+STATUS_INTERRUPTED = "interrupted"
 
 # Tiers govern default ask behavior
 TIER_TRIVIAL = "trivial"  # Execute immediately, no ask
@@ -57,6 +61,8 @@ class PendingAction:
     expires_at: str = ""
     notification_sent: bool = False
     decision_at: Optional[str] = None
+    claim_owner: Optional[str] = None
+    claim_expires_at: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -87,6 +93,8 @@ class PendingAction:
             expires_at,
             notification_sent,
             decision_at,
+            claim_owner,
+            claim_expires_at,
         ) = row
         return cls(
             id=id_,
@@ -100,6 +108,8 @@ class PendingAction:
             expires_at=expires_at or "",
             notification_sent=bool(notification_sent),
             decision_at=decision_at,
+            claim_owner=claim_owner,
+            claim_expires_at=claim_expires_at,
         )
 
 
@@ -151,6 +161,7 @@ class ApprovalStore:
         if not db_path:
             db_path = str(get_config_dir() / "approvals.db")
         self._db_path = db_path
+        self._lock = threading.RLock()
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -170,7 +181,9 @@ class ApprovalStore:
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
                 notification_sent INTEGER NOT NULL DEFAULT 0,
-                decision_at TEXT
+                decision_at TEXT,
+                claim_owner TEXT,
+                claim_expires_at TEXT
             );
 
             CREATE TABLE IF NOT EXISTS permission_memory (
@@ -182,6 +195,17 @@ class ApprovalStore:
                 notes TEXT NOT NULL DEFAULT ''
             );
         """)
+        columns = {
+            row[1] for row in self._conn.execute("PRAGMA table_info(pending_actions)")
+        }
+        if "claim_owner" not in columns:
+            self._conn.execute(
+                "ALTER TABLE pending_actions ADD COLUMN claim_owner TEXT"
+            )
+        if "claim_expires_at" not in columns:
+            self._conn.execute(
+                "ALTER TABLE pending_actions ADD COLUMN claim_expires_at TEXT"
+            )
 
     # -- Pending actions -------------------------------------------------------
 
@@ -235,6 +259,7 @@ class ApprovalStore:
         row = self._conn.execute(
             "SELECT id, action_type, description, payload, permission_key, "
             "tier, status, created_at, expires_at, notification_sent, decision_at "
+            ", claim_owner, claim_expires_at "
             "FROM pending_actions WHERE id = ?",
             (action_id,),
         ).fetchone()
@@ -246,7 +271,8 @@ class ApprovalStore:
         rows = self._conn.execute(
             "SELECT id, action_type, description, payload, permission_key, "
             "tier, status, created_at, expires_at, notification_sent, decision_at "
-            "FROM pending_actions WHERE status = ? AND expires_at > ? "
+            ", claim_owner, claim_expires_at FROM pending_actions "
+            "WHERE status = ? AND expires_at > ? "
             "ORDER BY created_at",
             (STATUS_PENDING, now),
         ).fetchall()
@@ -257,7 +283,8 @@ class ApprovalStore:
         rows = self._conn.execute(
             "SELECT id, action_type, description, payload, permission_key, "
             "tier, status, created_at, expires_at, notification_sent, decision_at "
-            "FROM pending_actions WHERE status = ? ORDER BY created_at",
+            ", claim_owner, claim_expires_at FROM pending_actions "
+            "WHERE status = ? ORDER BY created_at",
             (STATUS_APPROVED,),
         ).fetchall()
         return [PendingAction.from_row(r) for r in rows]
@@ -269,19 +296,36 @@ class ApprovalStore:
         *,
         notification_sent: Optional[bool] = None,
     ) -> None:
+        if status not in {STATUS_APPROVED, STATUS_DENIED}:
+            raise ValueError("Use a claim transition for execution states")
         now = datetime.now(timezone.utc).isoformat()
-        if notification_sent is not None:
-            self._conn.execute(
+        with self._lock:
+            cur = self._conn.execute(
                 "UPDATE pending_actions SET status = ?, decision_at = ?, "
-                "notification_sent = ? WHERE id = ?",
-                (status, now, int(notification_sent), action_id),
+                "notification_sent = COALESCE(?, notification_sent) "
+                "WHERE id = ? AND status = ? AND expires_at > ?",
+                (
+                    status,
+                    now,
+                    None if notification_sent is None else int(notification_sent),
+                    action_id,
+                    STATUS_PENDING,
+                    now,
+                ),
             )
-        else:
-            self._conn.execute(
-                "UPDATE pending_actions SET status = ?, decision_at = ? WHERE id = ?",
-                (status, now, action_id),
+            self._conn.commit()
+            if cur.rowcount != 1:
+                raise RuntimeError("Action is no longer pending or has expired")
+
+    def mark_notification_sent(self, action_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE pending_actions SET notification_sent = 1 "
+                "WHERE id = ? AND status = ?",
+                (action_id, STATUS_PENDING),
             )
-        self._conn.commit()
+            self._conn.commit()
+            return cur.rowcount == 1
 
     def update_status_if_current(
         self,
@@ -291,13 +335,15 @@ class ApprovalStore:
     ) -> bool:
         """Atomically consume an action only when it has the expected status."""
         now = datetime.now(timezone.utc).isoformat()
-        cur = self._conn.execute(
-            "UPDATE pending_actions SET status = ?, decision_at = ? "
-            "WHERE id = ? AND status = ? AND expires_at > ?",
-            (status, now, action_id, expected_status, now),
-        )
-        self._conn.commit()
-        return cur.rowcount == 1
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE pending_actions SET status = ?, decision_at = ?, "
+                "claim_owner = NULL, claim_expires_at = NULL "
+                "WHERE id = ? AND status = ? AND expires_at > ?",
+                (status, now, action_id, expected_status, now),
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
 
     def compare_and_set_status(
         self,
@@ -308,6 +354,75 @@ class ApprovalStore:
         """Atomically change an action status without allowing expiry bypasses."""
         return self.update_status_if_current(action_id, expected_status, status)
 
+    def claim_action(
+        self,
+        action_id: str,
+        owner: str,
+        *,
+        lease_seconds: int = 30,
+    ) -> Optional[PendingAction]:
+        """Atomically claim an approved action for one isolated executor."""
+        if not owner.strip():
+            raise ValueError("claim owner is required")
+        if lease_seconds < 1 or lease_seconds > 300:
+            raise ValueError("lease_seconds must be between 1 and 300")
+        self.expire_stale()
+        self.recover_stale_claims()
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(seconds=lease_seconds)
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE pending_actions SET status = ?, decision_at = ?, "
+                "claim_owner = ?, claim_expires_at = ? "
+                "WHERE id = ? AND status = ? AND expires_at > ?",
+                (
+                    STATUS_CLAIMED,
+                    now.isoformat(),
+                    owner,
+                    expires.isoformat(),
+                    action_id,
+                    STATUS_APPROVED,
+                    now.isoformat(),
+                ),
+            )
+            self._conn.commit()
+            if cur.rowcount != 1:
+                return None
+        return self.get_action(action_id)
+
+    def recover_stale_claims(self) -> int:
+        """Mark uncertain, abandoned claims interrupted; never replay them."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE pending_actions SET status = ?, decision_at = ?, "
+                "claim_owner = NULL, claim_expires_at = NULL "
+                "WHERE status = ? AND claim_expires_at <= ?",
+                (STATUS_INTERRUPTED, now, STATUS_CLAIMED, now),
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    def complete_claim(self, action_id: str, owner: str) -> bool:
+        return self._claim_transition(action_id, owner, STATUS_EXECUTED)
+
+    def fail_claim(self, action_id: str, owner: str) -> bool:
+        """Record failure as terminal so uncertain actions are not replayed."""
+        return self._claim_transition(action_id, owner, STATUS_FAILED)
+
+    def _claim_transition(self, action_id: str, owner: str, status: str) -> bool:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE pending_actions SET status = ?, decision_at = ?, "
+                "claim_owner = NULL, claim_expires_at = NULL "
+                "WHERE id = ? AND status = ? AND claim_owner = ? "
+                "AND claim_expires_at > ?",
+                (status, now, action_id, STATUS_CLAIMED, owner, now),
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
+
     def delete_action(self, action_id: str) -> None:
         """Remove a queued action when task registration cannot complete."""
         self._conn.execute("DELETE FROM pending_actions WHERE id = ?", (action_id,))
@@ -317,9 +432,10 @@ class ApprovalStore:
         """Mark past-TTL pending actions as expired. Returns count."""
         now = datetime.now(timezone.utc).isoformat()
         cur = self._conn.execute(
-            "UPDATE pending_actions SET status = ? "
-            "WHERE status = ? AND expires_at <= ?",
-            (STATUS_EXPIRED, STATUS_PENDING, now),
+            "UPDATE pending_actions SET status = ?, decision_at = ?, "
+            "claim_owner = NULL, claim_expires_at = NULL "
+            "WHERE status IN (?, ?) AND expires_at <= ?",
+            (STATUS_EXPIRED, now, STATUS_PENDING, STATUS_APPROVED, now),
         )
         self._conn.commit()
         return cur.rowcount
@@ -428,6 +544,9 @@ __all__ = [
     "STATUS_APPROVED",
     "STATUS_DENIED",
     "STATUS_EXPIRED",
+    "STATUS_CLAIMED",
+    "STATUS_FAILED",
+    "STATUS_INTERRUPTED",
     "STATUS_EXECUTED",
     "TIER_TRIVIAL",
     "TIER_LOW",
