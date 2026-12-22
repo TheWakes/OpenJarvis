@@ -9,7 +9,7 @@ import {
   ResponsiveContainer,
 } from 'recharts';
 import { Zap, Activity, Thermometer, Hash, Gauge } from 'lucide-react';
-import { fetchEnergy, fetchTelemetry } from '../../lib/api';
+import { fetchEnergy, fetchSystemMetrics, fetchTelemetry, type SystemMetrics } from '../../lib/api';
 import { useAppStore } from '../../lib/store';
 
 interface EnergySample {
@@ -68,6 +68,7 @@ export function EnergyDashboard() {
   const savings = useAppStore((s) => s.savings);
   const [energy, setEnergy] = useState<EnergyData | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryStats | null>(null);
+  const [system, setSystem] = useState<SystemMetrics | null>(null);
   const [chartData, setChartData] = useState<ChartPoint[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -77,6 +78,7 @@ export function EnergyDashboard() {
         fetchEnergy().catch(() => null),
         fetchTelemetry().catch(() => null),
       ]);
+      const systemRes = await fetchSystemMetrics().catch(() => null);
 
       if (energyRes.status === 'fulfilled' && energyRes.value) {
         const data = energyRes.value as EnergyData;
@@ -94,6 +96,7 @@ export function EnergyDashboard() {
       if (telRes.status === 'fulfilled' && telRes.value) {
         setTelemetry(telRes.value as TelemetryStats);
       }
+      if (systemRes) setSystem(systemRes);
     } catch {
       setError('Cannot connect to server');
     }
@@ -166,6 +169,12 @@ export function EnergyDashboard() {
           label="Tokens Processed"
           value={formatNumber(savings?.total_tokens ?? telemetry?.total_tokens ?? 0)}
         />
+        {system?.available && system.cpu_percent != null && (
+          <StatCard icon={Activity} label="CPU Usage" value={system.cpu_percent.toFixed(1)} unit="%" />
+        )}
+        {system?.available && system.memory_percent != null && (
+          <StatCard icon={Activity} label="RAM Usage" value={system.memory_percent.toFixed(1)} unit="%" />
+        )}
       </div>
 
       {/* Chart */}
