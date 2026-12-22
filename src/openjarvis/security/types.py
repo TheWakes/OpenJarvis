@@ -36,6 +36,14 @@ class SecurityEventType(str, Enum):
     SENSITIVE_FILE_BLOCKED = "sensitive_file_blocked"
     TOOL_BLOCKED = "tool_blocked"
     TOOL_EXECUTED = "tool_executed"
+    AUTOMATION_TASK_CREATED = "automation_task_created"
+    AUTOMATION_APPROVAL_GRANTED = "automation_approval_granted"
+    AUTOMATION_APPROVAL_DENIED = "automation_approval_denied"
+    AUTOMATION_TASK_CANCELLED = "automation_task_cancelled"
+    AUTOMATION_EXECUTION_STARTED = "automation_execution_started"
+    AUTOMATION_EXECUTION_COMPLETED = "automation_execution_completed"
+    AUTOMATION_EXECUTION_FAILED = "automation_execution_failed"
+    AUTOMATION_CAPABILITY_DENIED = "automation_capability_denied"
 
 
 # ---------------------------------------------------------------------------
