@@ -10,7 +10,10 @@ import torch  # noqa: E402
 
 from openjarvis.core.events import EventBus, EventType  # noqa: E402
 from openjarvis.core.registry import MemoryRegistry  # noqa: E402
-from openjarvis.tools.storage.colbert_backend import ColBERTMemory  # noqa: E402
+from openjarvis.tools.storage.colbert_backend import (  # noqa: E402
+    ColBERTMemory,
+    _add_transformers_tied_weight_compatibility,
+)
 
 
 def _make_backend() -> ColBERTMemory:
@@ -27,6 +30,34 @@ def test_registration():
     """Importing the module registers 'colbert' in MemoryRegistry."""
     MemoryRegistry.register_value("colbert", ColBERTMemory)
     assert MemoryRegistry.contains("colbert")
+
+
+def test_transformers_tied_weight_compatibility():
+    """Transformers 5's tied-weight lookup remains available to ColBERT."""
+
+    class _LegacyModel:
+        _keys_to_ignore_on_load_missing = [r"missing"]
+        _keys_to_ignore_on_load_unexpected = [r"unexpected"]
+
+        def __init__(self):
+            self._tied_weights_keys = {"encoder.weight": "decoder.weight"}
+
+        def _move_missing_keys_from_meta_to_device(self, missing_keys, *_args):
+            self.received_missing_keys = missing_keys
+
+    compatible_model = _add_transformers_tied_weight_compatibility(_LegacyModel)
+    instance = compatible_model()
+
+    assert instance.all_tied_weights_keys == {"encoder.weight": "decoder.weight"}
+    assert instance._keys_to_ignore_on_load_missing == {"missing"}
+    assert instance._keys_to_ignore_on_load_unexpected == {"unexpected"}
+
+    compatible_instance = compatible_model()
+    compatible_instance._move_missing_keys_from_meta_to_device(
+        ["missing.weight"], None, None, None
+    )
+
+    assert compatible_instance.received_missing_keys == {"missing.weight"}
 
 
 # -- store ------------------------------------------------------------------

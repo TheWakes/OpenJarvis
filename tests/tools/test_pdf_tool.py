@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import builtins
 import sys
 from unittest.mock import MagicMock
 
@@ -34,11 +33,11 @@ class TestPDFExtractTool:
         assert result.success is False
         assert "No file_path" in result.content
 
-    def test_file_not_found(self):
+    def test_pdf_is_disabled_before_file_access(self):
         tool = PDFExtractTool()
         result = tool.execute(file_path="/nonexistent/doc.pdf")
         assert result.success is False
-        assert "File not found" in result.content
+        assert "temporarily disabled" in result.content
 
     def test_not_a_pdf(self, tmp_path):
         f = tmp_path / "document.txt"
@@ -48,117 +47,17 @@ class TestPDFExtractTool:
         assert result.success is False
         assert "Not a PDF" in result.content
 
-    def test_pdfplumber_not_installed(self, tmp_path, monkeypatch):
+    def test_pdf_is_disabled_without_importing_parser(self, tmp_path, monkeypatch):
         f = tmp_path / "doc.pdf"
         f.write_bytes(b"%PDF-1.4 fake pdf content")
-
-        monkeypatch.delitem(sys.modules, "pdfplumber", raising=False)
-        original_import = builtins.__import__
-
-        def _mock_import(name, *args, **kwargs):
-            if name == "pdfplumber":
-                raise ImportError("No module named 'pdfplumber'")
-            return original_import(name, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "__import__", _mock_import)
+        parser = MagicMock()
+        monkeypatch.setitem(sys.modules, "pdfplumber", parser)
 
         tool = PDFExtractTool()
         result = tool.execute(file_path=str(f))
         assert result.success is False
-        assert "pdfplumber package not installed" in result.content
-
-    def test_successful_extraction(self, tmp_path, monkeypatch):
-        f = tmp_path / "doc.pdf"
-        f.write_bytes(b"%PDF-1.4 fake")
-
-        # Mock pdfplumber
-        mock_page1 = MagicMock()
-        mock_page1.extract_text.return_value = "Page one text."
-        mock_page2 = MagicMock()
-        mock_page2.extract_text.return_value = "Page two text."
-
-        mock_pdf = MagicMock()
-        mock_pdf.pages = [mock_page1, mock_page2]
-        mock_pdf.__enter__ = MagicMock(return_value=mock_pdf)
-        mock_pdf.__exit__ = MagicMock(return_value=False)
-
-        mock_pdfplumber = MagicMock()
-        mock_pdfplumber.open.return_value = mock_pdf
-        monkeypatch.setitem(sys.modules, "pdfplumber", mock_pdfplumber)
-
-        tool = PDFExtractTool()
-        result = tool.execute(file_path=str(f))
-        assert result.success is True
-        assert "Page one text." in result.content
-        assert "Page two text." in result.content
-        assert result.metadata["total_pages"] == 2
-        assert result.metadata["pages_extracted"] == 2
-
-    def test_extraction_with_page_range(self, tmp_path, monkeypatch):
-        f = tmp_path / "doc.pdf"
-        f.write_bytes(b"%PDF-1.4 fake")
-
-        mock_page1 = MagicMock()
-        mock_page1.extract_text.return_value = "First page."
-        mock_page2 = MagicMock()
-        mock_page2.extract_text.return_value = "Second page."
-        mock_page3 = MagicMock()
-        mock_page3.extract_text.return_value = "Third page."
-
-        mock_pdf = MagicMock()
-        mock_pdf.pages = [mock_page1, mock_page2, mock_page3]
-        mock_pdf.__enter__ = MagicMock(return_value=mock_pdf)
-        mock_pdf.__exit__ = MagicMock(return_value=False)
-
-        mock_pdfplumber = MagicMock()
-        mock_pdfplumber.open.return_value = mock_pdf
-        monkeypatch.setitem(sys.modules, "pdfplumber", mock_pdfplumber)
-
-        tool = PDFExtractTool()
-        # Extract only pages 1 and 3 (1-indexed)
-        result = tool.execute(file_path=str(f), pages="1,3")
-        assert result.success is True
-        assert "First page." in result.content
-        assert "Third page." in result.content
-        assert "Second page." not in result.content
-        assert result.metadata["pages_extracted"] == 2
-
-    def test_max_chars_truncation(self, tmp_path, monkeypatch):
-        f = tmp_path / "doc.pdf"
-        f.write_bytes(b"%PDF-1.4 fake")
-
-        mock_page = MagicMock()
-        mock_page.extract_text.return_value = "A" * 1000
-
-        mock_pdf = MagicMock()
-        mock_pdf.pages = [mock_page]
-        mock_pdf.__enter__ = MagicMock(return_value=mock_pdf)
-        mock_pdf.__exit__ = MagicMock(return_value=False)
-
-        mock_pdfplumber = MagicMock()
-        mock_pdfplumber.open.return_value = mock_pdf
-        monkeypatch.setitem(sys.modules, "pdfplumber", mock_pdfplumber)
-
-        tool = PDFExtractTool()
-        result = tool.execute(file_path=str(f), max_chars=100)
-        assert result.success is True
-        assert "[Content truncated]" in result.content
-        # The content before truncation marker should be <= max_chars
-        truncated_idx = result.content.index("\n\n[Content truncated]")
-        assert truncated_idx == 100
-
-    def test_pdf_extraction_error(self, tmp_path, monkeypatch):
-        f = tmp_path / "bad.pdf"
-        f.write_bytes(b"%PDF-1.4 corrupt")
-
-        mock_pdfplumber = MagicMock()
-        mock_pdfplumber.open.side_effect = RuntimeError("Corrupt PDF")
-        monkeypatch.setitem(sys.modules, "pdfplumber", mock_pdfplumber)
-
-        tool = PDFExtractTool()
-        result = tool.execute(file_path=str(f))
-        assert result.success is False
-        assert "PDF extraction error" in result.content
+        assert "temporarily disabled" in result.content
+        parser.open.assert_not_called()
 
     def test_to_openai_function(self):
         tool = PDFExtractTool()
