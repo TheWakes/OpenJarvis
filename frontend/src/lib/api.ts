@@ -1264,6 +1264,7 @@ export interface AutomationTask {
   retries: number;
   progress: number;
   error: string | null;
+  manual_review_required?: boolean;
   approval_id: string | null;
   created_at: number;
 }

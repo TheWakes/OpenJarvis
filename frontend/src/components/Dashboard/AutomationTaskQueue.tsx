@@ -93,6 +93,11 @@ export function AutomationTaskQueue() {
                     </button>
                   )}
                 </div>
+                {task.manual_review_required && (
+                  <p className="text-[10px] mt-2" style={{ color: 'var(--color-warning)' }}>
+                    Manual review required before any follow-up action.
+                  </p>
+                )}
                 {task.error && <p className="text-[10px] mt-2" style={{ color: 'var(--color-error)' }}>{task.error}</p>}
                 {task.state === 'running' && (
                   <div className="h-1 mt-2 rounded" style={{ background: 'var(--color-border)' }}>

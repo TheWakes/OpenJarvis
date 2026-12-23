@@ -15,7 +15,10 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any, Optional
 
-from openjarvis.automation.process_executor import TrustedProcessExecutor
+from openjarvis.automation.process_executor import (
+    TrustedExecutorError,
+    TrustedProcessExecutor,
+)
 from openjarvis.security.types import SecurityEvent, SecurityEventType
 from openjarvis.tools.approval_store import (
     STATUS_APPROVED,
@@ -54,6 +57,7 @@ class TaskPlan:
     retries: int = 0
     progress: int = 0
     error: Optional[str] = None
+    manual_review_required: bool = False
     approval_id: Optional[str] = None
     created_at: float = field(default_factory=time.time)
 
@@ -267,6 +271,8 @@ class TaskOrchestrator:
                 AutomationState.CANCELLED,
             }:
                 return task
+            if task.state is AutomationState.RUNNING:
+                task.manual_review_required = True
             self._cancelled.add(task_id)
             task.state = AutomationState.CANCELLED
             self._audit(task, "task_cancelled")
@@ -340,6 +346,8 @@ class TaskOrchestrator:
                     except Exception as exc:
                         attempts += 1
                         task.retries += 1
+                        if isinstance(exc, TrustedExecutorError):
+                            raise RuntimeError(str(exc)) from exc
                         if attempts > task.retry_limit:
                             raise RuntimeError(str(exc)) from exc
                 task.progress = int(((index + 1) / len(task.steps)) * 100)
@@ -348,6 +356,7 @@ class TaskOrchestrator:
         except Exception as exc:
             task.state = AutomationState.FAILED
             task.error = str(exc)
+            task.manual_review_required = True
         self._audit(task, f"execution_{task.state.value}")
         if self._history_store is not None:
             self._history_store.save(task)

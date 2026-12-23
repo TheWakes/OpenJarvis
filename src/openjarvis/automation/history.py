@@ -32,11 +32,23 @@ class TaskHistoryStore:
                 retries INTEGER NOT NULL,
                 progress INTEGER NOT NULL,
                 error TEXT,
+                manual_review_required INTEGER NOT NULL DEFAULT 0,
                 approval_id TEXT,
                 created_at REAL NOT NULL
             )
             """
         )
+        columns = {
+            row[1]
+            for row in self._conn.execute(
+                "PRAGMA table_info(automation_tasks)"
+            ).fetchall()
+        }
+        if "manual_review_required" not in columns:
+            self._conn.execute(
+                "ALTER TABLE automation_tasks ADD COLUMN "
+                "manual_review_required INTEGER NOT NULL DEFAULT 0"
+            )
         self._conn.commit()
 
     def save(self, task: TaskPlan) -> None:
@@ -45,8 +57,8 @@ class TaskHistoryStore:
             INSERT OR REPLACE INTO automation_tasks
             (task_id, description, steps, state, consequential, permission_key,
              capability, resource, retry_limit, retries, progress, error,
-             approval_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             manual_review_required, approval_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task.task_id,
@@ -61,6 +73,7 @@ class TaskHistoryStore:
                 task.retries,
                 task.progress,
                 task.error,
+                int(task.manual_review_required),
                 task.approval_id,
                 task.created_at,
             ),
@@ -72,7 +85,7 @@ class TaskHistoryStore:
             """
             SELECT task_id, description, steps, state, consequential,
                    permission_key, capability, resource, retry_limit, retries,
-                   progress, error, approval_id, created_at
+                   progress, error, manual_review_required, approval_id, created_at
             FROM automation_tasks ORDER BY created_at
             """
         ).fetchall()
@@ -90,8 +103,9 @@ class TaskHistoryStore:
                 retries=row[9],
                 progress=row[10],
                 error=row[11],
-                approval_id=row[12],
-                created_at=row[13],
+                manual_review_required=bool(row[12]),
+                approval_id=row[13],
+                created_at=row[14],
             )
             for row in rows
         ]
