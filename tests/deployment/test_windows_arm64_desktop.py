@@ -111,7 +111,10 @@ def sidecar_download(tmp_path):
     )
     env = {
         **os.environ,
-        "PATH": f"{bash_search_path(str(stubs))}:{bash_search_path(os.environ['PATH'])}",
+        "PATH": (
+            f"{bash_search_path(str(stubs))}:"
+            f"{bash_search_path(os.environ['PATH'])}"
+        ),
         "BASH_ENV": str(bash_env),
         "TEST_ARCHIVE": str(archive),
         "TEST_URL": str(tmp_path / "url"),
@@ -176,7 +179,9 @@ def test_stages_arm64_runtime_without_unzip(sidecar_download, tmp_path):
     script, _, env = sidecar_download
     stubs = tmp_path / "stubs"
     stubs.mkdir(exist_ok=True)
-    git_usr_bin = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin"
+    git_usr_bin = (
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin"
+    )
     for tool in (
         "bash",
         "basename",

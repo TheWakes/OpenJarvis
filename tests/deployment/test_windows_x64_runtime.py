@@ -96,7 +96,10 @@ def staging(tmp_path: Path):
     )
     env = {
         **os.environ,
-        "PATH": f"{bash_search_path(str(stubs))}:{bash_search_path(os.environ['PATH'])}",
+        "PATH": (
+            f"{bash_search_path(str(stubs))}:"
+            f"{bash_search_path(os.environ['PATH'])}"
+        ),
         "BASH_ENV": str(bash_env),
         "TEST_ARCHIVE": str(archive),
     }
