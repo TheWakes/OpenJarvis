@@ -26,8 +26,7 @@ def bash_command(path: Path) -> list[str]:
     if os.name != "nt":
         return ["bash", resolved]
     candidates = [
-        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
-        / "Git/bin/bash.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe",
         Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
         / "Git/bin/bash.exe",
     ]
@@ -107,13 +106,12 @@ def sidecar_download(tmp_path):
         'while [ "$1" != "-o" ]; do shift; done; '
         'cp "$TEST_ARCHIVE" "$2"; }\n'
         'uname() { case "$1" in -m) echo x86_64;; '
-        '-s) echo MINGW64_NT;; esac; }\n'
+        "-s) echo MINGW64_NT;; esac; }\n"
     )
     env = {
         **os.environ,
         "PATH": (
-            f"{bash_search_path(str(stubs))}:"
-            f"{bash_search_path(os.environ['PATH'])}"
+            f"{bash_search_path(str(stubs))}:{bash_search_path(os.environ['PATH'])}"
         ),
         "BASH_ENV": str(bash_env),
         "TEST_ARCHIVE": str(archive),
@@ -134,9 +132,7 @@ def download(script, env, *args):
                 bundle.writestr("ollama.exe", pe_executable(0x8664))
                 bundle.writestr("root.dll", pe_executable(0x8664))
                 bundle.writestr("LICENSE", b"license notice")
-                bundle.writestr(
-                    "lib/ollama/llama-server.exe", pe_executable(0x8664)
-                )
+                bundle.writestr("lib/ollama/llama-server.exe", pe_executable(0x8664))
                 bundle.writestr("lib/ollama/ggml-cpu.dll", pe_executable(0x8664))
         manifest = script.parent.parent / "runtime-manifests/windows-x64.json"
         data = json.loads(manifest.read_text())

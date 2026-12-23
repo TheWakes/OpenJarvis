@@ -24,8 +24,7 @@ def bash_command(path: Path) -> list[str]:
     if os.name != "nt":
         return ["bash", resolved]
     candidates = [
-        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
-        / "Git/bin/bash.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe",
         Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
         / "Git/bin/bash.exe",
     ]
@@ -85,20 +84,17 @@ def staging(tmp_path: Path):
     stubs.mkdir()
     curl = stubs / "curl"
     curl.write_text(
-        '#!/bin/bash\nwhile [ "$1" != "-o" ]; do shift; done\n'
-        'cp "$TEST_ARCHIVE" "$2"\n'
+        '#!/bin/bash\nwhile [ "$1" != "-o" ]; do shift; done\ncp "$TEST_ARCHIVE" "$2"\n'
     )
     curl.chmod(0o755)
     bash_env = stubs / "bash-env"
     bash_env.write_text(
-        'curl() { while [ "$1" != "-o" ]; do shift; done; '
-        'cp "$TEST_ARCHIVE" "$2"; }\n'
+        'curl() { while [ "$1" != "-o" ]; do shift; done; cp "$TEST_ARCHIVE" "$2"; }\n'
     )
     env = {
         **os.environ,
         "PATH": (
-            f"{bash_search_path(str(stubs))}:"
-            f"{bash_search_path(os.environ['PATH'])}"
+            f"{bash_search_path(str(stubs))}:{bash_search_path(os.environ['PATH'])}"
         ),
         "BASH_ENV": str(bash_env),
         "TEST_ARCHIVE": str(archive),
