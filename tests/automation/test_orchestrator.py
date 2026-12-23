@@ -116,7 +116,7 @@ def test_cancel_prevents_execution(tmp_path):
         orchestrator.run(task.task_id, isolated())
 
 
-def test_retry_limit_fails_closed(tmp_path):
+def test_executor_failure_never_retries_uncertain_action(tmp_path):
     orchestrator = make_orchestrator(tmp_path)
     task = orchestrator.create(
         "retry", [{"action": "inspect"}], consequential=False, retry_limit=1
@@ -128,8 +128,9 @@ def test_retry_limit_fails_closed(tmp_path):
     )
 
     assert result.state is AutomationState.FAILED
-    assert result.retries == 2
+    assert result.retries == 1
     assert result.error == "RuntimeError: mock failure"
+    assert result.manual_review_required is True
 
 
 def test_capability_denial_is_recorded(tmp_path):
@@ -260,6 +261,9 @@ def test_step_timeout_fails_closed(tmp_path):
 
     assert result.state is AutomationState.FAILED
     assert "timed out" in result.error
+    assert result.manual_review_required is True
+    with pytest.raises(RuntimeError, match="not ready"):
+        orchestrator.run(task.task_id, isolated())
 
 
 def test_cancellation_is_audited(tmp_path):
@@ -323,6 +327,34 @@ def test_execution_history_failure_rolls_back_consumption(tmp_path):
     approval = orchestrator._approval_store.get_action(task.approval_id)
     assert approval is not None and approval.status == "approved"
     assert task.state is AutomationState.PENDING
+
+
+def test_interrupted_execution_requires_manual_review_after_restart(tmp_path):
+    history_path = tmp_path / "tasks.db"
+    history = TaskHistoryStore(str(history_path))
+    orchestrator = make_orchestrator(tmp_path, history=history)
+    task = orchestrator.create("interrupt", [{"action": "inspect", "seconds": 2}])
+    orchestrator.approve(task.task_id)
+
+    result = orchestrator.run(
+        task.task_id,
+        isolated("mock_sleep", timeout_seconds=1),
+    )
+
+    assert result.state is AutomationState.FAILED
+    assert result.manual_review_required is True
+    assert (
+        orchestrator._approval_store.get_action(task.approval_id).status == "executed"
+    )
+
+    restarted = make_orchestrator(
+        tmp_path,
+        history=TaskHistoryStore(str(history_path)),
+    )
+    restored = restarted.get(task.task_id)
+    assert restored.manual_review_required is True
+    with pytest.raises(RuntimeError, match="not ready"):
+        restarted.run(restored.task_id, isolated())
 
 
 def test_approval_and_denial_are_atomic_under_concurrency(tmp_path):
