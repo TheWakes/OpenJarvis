@@ -3379,7 +3379,6 @@ pub fn run() {
         .manage(backend.clone())
         .manage(status.clone())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
@@ -3527,9 +3526,69 @@ mod tests {
         InferenceConfig, InferenceCredentialStore, PendingInferenceRollback, SetupStatus,
         SourceKind, DESKTOP_UV_SYNC_COMMAND, PENDING_INFERENCE_API_KEY,
     };
+    use serde_json::Value;
     use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Mutex as StdMutex;
+
+    fn desktop_permission_manifest() -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("capabilities")
+            .join("default.json");
+        let contents = std::fs::read_to_string(path).expect("read desktop permission manifest");
+        serde_json::from_str(&contents).expect("parse desktop permission manifest")
+    }
+
+    fn permission_names(manifest: &Value) -> impl Iterator<Item = &str> {
+        manifest["permissions"]
+            .as_array()
+            .expect("permissions must be an array")
+            .iter()
+            .filter_map(|permission| permission.as_str())
+    }
+
+    fn contains_true_property(value: &Value, property: &str) -> bool {
+        match value {
+            Value::Object(object) => {
+                object.get(property) == Some(&Value::Bool(true))
+                    || object
+                        .values()
+                        .any(|child| contains_true_property(child, property))
+            }
+            Value::Array(values) => values
+                .iter()
+                .any(|child| contains_true_property(child, property)),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn unauthorized_shell_access_is_not_granted_to_the_webview() {
+        let manifest = desktop_permission_manifest();
+        assert!(permission_names(&manifest).all(|name| !name.starts_with("shell:")));
+        assert!(!manifest.to_string().contains("shell:allow-"));
+    }
+
+    #[test]
+    fn unapproved_executable_invocation_has_no_shell_execute_permission() {
+        let manifest = desktop_permission_manifest();
+        assert!(permission_names(&manifest).all(|name| name != "shell:allow-execute"));
+        assert!(!manifest.to_string().contains("\"sidecar\""));
+    }
+
+    #[test]
+    fn sidecar_arguments_are_not_webview_controlled() {
+        let manifest = desktop_permission_manifest();
+        assert!(!contains_true_property(&manifest, "args"));
+    }
+
+    #[test]
+    fn legitimate_lifecycle_permissions_remain_available() {
+        let manifest = desktop_permission_manifest();
+        let names: Vec<_> = permission_names(&manifest).collect();
+        assert!(names.contains(&"process:default"));
+        assert!(names.contains(&"dialog:allow-open"));
+    }
 
     #[test]
     fn atlas_cloud_key_is_loaded_with_managed_desktop_keys() {
