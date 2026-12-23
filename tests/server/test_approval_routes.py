@@ -227,6 +227,33 @@ class TestApproveAction:
         assert body["count"] == 1
         assert body["actions"][0]["id"] == id_b
 
+    def test_denied_action_cannot_be_revived(self, client, approval_store):
+        action_id = _queue(approval_store)
+        assert client.post(f"/v1/approvals/{action_id}/deny").status_code == 200
+
+        response = client.post(f"/v1/approvals/{action_id}/approve")
+
+        assert response.status_code == 409
+        assert approval_store.get_action(action_id).status == STATUS_DENIED
+
+    def test_expired_action_cannot_be_approved(self, client, approval_store):
+        action_id = _queue(approval_store)
+        _expire(approval_store, action_id)
+
+        response = client.post(f"/v1/approvals/{action_id}/approve")
+
+        assert response.status_code == 409
+        assert approval_store.get_action(action_id).status == "expired"
+
+    def test_approval_is_single_use(self, client, approval_store):
+        action_id = _queue(approval_store)
+        assert client.post(f"/v1/approvals/{action_id}/approve").status_code == 200
+
+        response = client.post(f"/v1/approvals/{action_id}/approve")
+
+        assert response.status_code == 409
+        assert approval_store.get_action(action_id).status == STATUS_APPROVED
+
 
 @pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
 class TestDenyAction:

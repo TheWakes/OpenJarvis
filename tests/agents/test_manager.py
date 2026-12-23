@@ -340,6 +340,15 @@ class TestCheckpoints:
         # Oldest should be tick-003 (0,1,2 pruned)
         assert checkpoints[-1]["tick_id"] == "tick-003"
 
+    def test_checkpoint_order_is_stable_when_timestamps_tie(self, manager, monkeypatch):
+        agent = manager.create_agent(name="test", agent_type="simple")
+        monkeypatch.setattr("openjarvis.agents.manager.time.time", lambda: 1000.0)
+
+        manager.save_checkpoint(agent["id"], "tick-001", {"v": 1}, {})
+        manager.save_checkpoint(agent["id"], "tick-002", {"v": 2}, {})
+
+        assert manager.get_latest_checkpoint(agent["id"])["tick_id"] == "tick-002"
+
     def test_recover_agent(self, manager):
         agent = manager.create_agent(name="test", agent_type="simple")
         manager.save_checkpoint(agent["id"], "tick-001", {"messages": []}, {})

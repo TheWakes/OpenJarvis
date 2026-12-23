@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import type React from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { isTauri, tauriInvoke } from './hooks/useTauriApi';
+import { fetchServerInfo } from '../../lib/api';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -18,7 +19,8 @@ interface AgentInfo {
 }
 
 interface AgentsResponse {
-  agents: AgentInfo[];
+  agents?: AgentInfo[];
+  registered?: AgentInfo[];
 }
 
 interface ServerInfo {
@@ -226,29 +228,20 @@ export function AdminPanel({ apiUrl }: { apiUrl: string }) {
   const refresh = useCallback(async () => {
     try {
       // Check health
-      const healthResult = await invoke<HealthStatus>('check_health', { apiUrl });
+      const healthResult = await tauriInvoke<HealthStatus>('check_health', { apiUrl });
       setHealthy(healthResult.status === 'ok');
 
       // Fetch agents
       try {
-        const agentsResult = await invoke<AgentsResponse>('fetch_agents', { apiUrl });
-        setAgents(agentsResult.agents ?? []);
+        const agentsResult = await tauriInvoke<AgentsResponse>('fetch_agents', { apiUrl });
+        setAgents(agentsResult.agents ?? agentsResult.registered ?? []);
       } catch {
         // Agent list may not be available; keep previous state
       }
 
-      // Fetch server info (model, engine, uptime)
+      // Fetch server info through the shared authenticated API helper.
       try {
-        const infoResult = await invoke<ServerInfo>('check_health', { apiUrl });
-        // If server exposes extra fields, merge them
-        setServerInfo((prev) => ({
-          model: prev?.model ?? '',
-          agent: prev?.agent ?? '',
-          engine: prev?.engine ?? '',
-          version: prev?.version ?? '',
-          uptime_seconds: prev?.uptime_seconds ?? 0,
-          ...infoResult as unknown as Partial<ServerInfo>,
-        }));
+        setServerInfo(await fetchServerInfo());
       } catch {
         // Non-critical
       }
@@ -272,7 +265,10 @@ export function AdminPanel({ apiUrl }: { apiUrl: string }) {
     setCommandRunning(true);
     setCommandOutput(null);
     try {
-      const output = await invoke<string>('run_jarvis_command', {
+      if (!isTauri()) {
+        throw new Error('Starting the server is available in the desktop app only.');
+      }
+      const output = await tauriInvoke<string>('run_jarvis_command', {
         args: ['serve', '--port', '8000'],
       });
       setCommandOutput(output);
@@ -289,7 +285,10 @@ export function AdminPanel({ apiUrl }: { apiUrl: string }) {
     setCommandRunning(true);
     setCommandOutput(null);
     try {
-      const output = await invoke<string>('run_jarvis_command', {
+      if (!isTauri()) {
+        throw new Error('Stopping the server is available in the desktop app only.');
+      }
+      const output = await tauriInvoke<string>('run_jarvis_command', {
         args: ['stop'],
       });
       setCommandOutput(output);

@@ -56,6 +56,36 @@ class TestSetupSecurityEnabled:
         assert sec.audit_logger is not None
         sec.audit_logger.close()
 
+    def test_audit_logger_initialization_failure_fails_closed_for_server_profiles(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        config = _make_config()
+        config.security.profile = "server"
+        config.security.audit_log_path = str(tmp_path / "audit.db")
+
+        def _broken_audit(*args, **kwargs):
+            raise OSError("audit storage unavailable")
+
+        monkeypatch.setattr("openjarvis.security.audit.AuditLogger", _broken_audit)
+
+        with pytest.raises(RuntimeError, match="Security audit logger initialization"):
+            setup_security(config, _make_mock_engine(), EventBus())
+
+    @pytest.mark.parametrize("profile", ["", "personal"])
+    def test_audit_logger_initialization_failure_preserves_local_compatibility(
+        self, monkeypatch, profile
+    ) -> None:
+        config = _make_config()
+        config.security.profile = profile
+
+        def _broken_audit(*args, **kwargs):
+            raise OSError("audit storage unavailable")
+
+        monkeypatch.setattr("openjarvis.security.audit.AuditLogger", _broken_audit)
+
+        security = setup_security(config, _make_mock_engine(), EventBus())
+        assert security.audit_logger is None
+
     def test_wraps_and_redacts_without_rust(self, monkeypatch) -> None:
         """Default data-protection controls remain active without Rust."""
         from openjarvis.core.types import Message, Role

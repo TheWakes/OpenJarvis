@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -54,9 +55,22 @@ class MemoryIndexRequest(BaseModel):
     path: str
 
 
+class MemoryDeleteRequest(BaseModel):
+    confirm: bool = False
+
+
 class BudgetLimitsRequest(BaseModel):
     max_tokens_per_day: Optional[int] = None
     max_requests_per_hour: Optional[int] = None
+
+
+class SystemMetricsResponse(BaseModel):
+    available: bool
+    error: Optional[str] = None
+    cpu_percent: Optional[float] = None
+    memory_percent: Optional[float] = None
+    memory_used_bytes: Optional[int] = None
+    memory_total_bytes: Optional[int] = None
 
 
 class FeedbackScoreRequest(BaseModel):
@@ -397,6 +411,40 @@ def memory_index(req: MemoryIndexRequest, request: Request):
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@memory_router.delete("")
+def memory_delete(req: MemoryDeleteRequest, request: Request):
+    """Delete all persisted memory only after explicit confirmation and audit."""
+    if not req.confirm:
+        raise HTTPException(
+            status_code=400, detail="Explicit memory deletion confirmation is required"
+        )
+    backend = _get_memory_backend(request)
+    if backend is None:
+        raise HTTPException(status_code=503, detail="Memory is not configured")
+    audit_logger = getattr(request.app.state, "audit_logger", None)
+    if audit_logger is None:
+        raise HTTPException(
+            status_code=503, detail="Memory deletion audit persistence is unavailable"
+        )
+    try:
+        from openjarvis.security.types import SecurityEvent, SecurityEventType
+
+        audit_logger.log(
+            SecurityEvent(
+                event_type=SecurityEventType.TOOL_EXECUTED,
+                timestamp=time.time(),
+                content_preview="memory retention deletion",
+                action_taken="memory_deleted",
+            )
+        )
+        backend.clear()
+        return {"status": "deleted"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 # ---- Traces routes ----
 
 traces_router = APIRouter(prefix="/v1/traces", tags=["traces"])
@@ -552,6 +600,14 @@ async def telemetry_energy(request: Request):
             agg.close()
     except Exception as exc:
         return {"error": str(exc)}
+
+
+@telemetry_router.get("/system", response_model=SystemMetricsResponse)
+async def telemetry_system():
+    """Get read-only host CPU and memory metrics."""
+    from openjarvis.telemetry.system_metrics import collect_system_metrics
+
+    return collect_system_metrics()
 
 
 # ---- Skills routes ----
@@ -1311,8 +1367,12 @@ def include_all_routes(app) -> None:
     from openjarvis.server.approval_routes import (
         router as approval_router,  # noqa: PLC0415
     )
+    from openjarvis.server.automation_routes import (
+        router as automation_router,  # noqa: PLC0415
+    )
 
     app.include_router(approval_router)
+    app.include_router(automation_router)
     app.include_router(agents_router)
     app.include_router(memory_router)
     app.include_router(traces_router)

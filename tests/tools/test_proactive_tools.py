@@ -6,9 +6,11 @@ import json
 
 import pytest
 
+from openjarvis.automation.process_executor import TrustedProcessExecutor
 from openjarvis.tools.approval_store import (
     STATUS_APPROVED,
     STATUS_EXECUTED,
+    STATUS_FAILED,
     TIER_LOW,
     ApprovalStore,
 )
@@ -37,7 +39,10 @@ def test_sms_draft_uses_documented_body_and_marks_success(tmp_path) -> None:
         },
     )
 
-    result = ExecutePendingActionsTool(store=store).execute()
+    result = ExecutePendingActionsTool(
+        store=store,
+        executor=TrustedProcessExecutor("mock_sms_draft"),
+    ).execute()
     entry = json.loads(result.content)[0]
 
     assert entry["success"] is True
@@ -59,7 +64,10 @@ def test_invalid_sms_draft_does_not_report_or_mark_success(tmp_path) -> None:
         {"contact": "+15551234567", "body": " \n"},
     )
 
-    result = ExecutePendingActionsTool(store=store).execute()
+    result = ExecutePendingActionsTool(
+        store=store,
+        executor=TrustedProcessExecutor("mock_sms_draft"),
+    ).execute()
     entry = json.loads(result.content)[0]
 
     assert entry["success"] is False
@@ -68,7 +76,7 @@ def test_invalid_sms_draft_does_not_report_or_mark_success(tmp_path) -> None:
     assert result.metadata == {"attempted": 1, "executed": 0, "failed": 1}
     persisted = store.get_action(action.id)
     assert persisted is not None
-    assert persisted.status == STATUS_APPROVED
+    assert persisted.status == STATUS_FAILED
     store.close()
 
 
@@ -87,7 +95,10 @@ def test_non_string_sms_fields_are_not_executed(
     store = ApprovalStore(str(tmp_path / "approvals.db"))
     action = _approved_sms_draft(store, payload)
 
-    result = ExecutePendingActionsTool(store=store).execute()
+    result = ExecutePendingActionsTool(
+        store=store,
+        executor=TrustedProcessExecutor("mock_sms_draft"),
+    ).execute()
     entry = json.loads(result.content)[0]
 
     assert result.success is False
@@ -96,7 +107,65 @@ def test_non_string_sms_fields_are_not_executed(
     assert result.metadata == {"attempted": 1, "executed": 0, "failed": 1}
     persisted = store.get_action(action.id)
     assert persisted is not None
-    assert persisted.status == STATUS_APPROVED
+    assert persisted.status == STATUS_FAILED
+    store.close()
+
+
+def test_missing_executor_isolation_fails_closed(tmp_path) -> None:
+    store = ApprovalStore(str(tmp_path / "approvals.db"))
+    action = _approved_sms_draft(store, {"contact": "+15551234567", "body": "hello"})
+
+    result = ExecutePendingActionsTool(
+        store=store,
+        executor=lambda _: (True, "bad"),
+    ).execute()
+
+    assert result.success is False
+    assert store.get_action(action.id).status == "failed"
+    store.close()
+
+
+def test_concurrent_claim_allows_one_executor(tmp_path) -> None:
+    store = ApprovalStore(str(tmp_path / "approvals.db"))
+    action = _approved_sms_draft(store, {"contact": "+15551234567", "body": "hello"})
+
+    first = store.claim_action(action.id, "worker-1")
+    second = store.claim_action(action.id, "worker-2")
+
+    assert first is not None
+    assert second is None
+    assert store.get_action(action.id).status == "claimed"
+    store.close()
+
+
+def test_expired_claim_is_interrupted_without_replay(tmp_path) -> None:
+    store = ApprovalStore(str(tmp_path / "approvals.db"))
+    action = _approved_sms_draft(store, {"contact": "+15551234567", "body": "hello"})
+    assert store.claim_action(action.id, "worker-1") is not None
+    store._conn.execute(
+        "UPDATE pending_actions SET claim_expires_at = ? WHERE id = ?",
+        ("2000-01-01T00:00:00+00:00", action.id),
+    )
+    store._conn.commit()
+
+    assert store.recover_stale_claims() == 1
+    assert store.get_action(action.id).status == "interrupted"
+    assert store.claim_action(action.id, "worker-2") is None
+    store.close()
+
+
+def test_executor_timeout_is_terminal(tmp_path) -> None:
+    store = ApprovalStore(str(tmp_path / "approvals.db"))
+    action = _approved_sms_draft(store, {"contact": "+15551234567", "body": "hello"})
+
+    result = ExecutePendingActionsTool(
+        store=store,
+        executor=TrustedProcessExecutor("mock_noop", timeout_seconds=1),
+    ).execute()
+
+    assert result.success is False
+    assert "trusted mock executor" in json.loads(result.content)[0]["message"]
+    assert store.get_action(action.id).status == "failed"
     store.close()
 
 

@@ -51,6 +51,7 @@ from openjarvis.tools.approval_store import (
     DECISION_ALWAYS_APPROVE,
     DECISION_ALWAYS_DENY,
     STATUS_APPROVED,
+    STATUS_PENDING,
     TIER_MEDIUM,
     TIER_TRIVIAL,
     ApprovalStore,
@@ -489,8 +490,10 @@ class ProactiveAgent(ToolUsingAgent):
             if tier == TIER_TRIVIAL or (
                 rule and rule.decision == DECISION_ALWAYS_APPROVE
             ):
-                store.update_status(action.id, STATUS_APPROVED)
-                auto_approve_ids.append(action.id)
+                if store.compare_and_set_status(
+                    action.id, STATUS_PENDING, STATUS_APPROVED
+                ):
+                    auto_approve_ids.append(action.id)
             else:
                 pending_actions.append(action)
 
@@ -525,7 +528,7 @@ class ProactiveAgent(ToolUsingAgent):
             )
             self._executor.execute(send_call)
             for action in pending_actions:
-                store.update_status(action.id, action.status, notification_sent=True)
+                store.mark_notification_sent(action.id)
 
         self._emit_turn_end(turns=1)
         return AgentResult(

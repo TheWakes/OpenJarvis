@@ -25,8 +25,13 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+from openjarvis.automation.process_executor import (
+    TrustedExecutorError,
+    TrustedProcessExecutor,
+)
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
@@ -35,7 +40,7 @@ from openjarvis.tools.approval_store import (
     DECISION_ALWAYS_DENY,
     STATUS_APPROVED,
     STATUS_DENIED,
-    STATUS_EXECUTED,
+    STATUS_PENDING,
     TIER_HIGH,
     TIER_LOW,
     TIER_MEDIUM,
@@ -307,7 +312,12 @@ class RecordDecisionTool(BaseTool):
             )
 
         new_status = STATUS_APPROVED if approved else STATUS_DENIED
-        store.update_status(action_id, new_status)
+        if not store.compare_and_set_status(action_id, STATUS_PENDING, new_status):
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=f"Action {action_id} is no longer pending",
+            )
 
         if remember:
             decision = DECISION_ALWAYS_APPROVE if approved else DECISION_ALWAYS_DENY
@@ -340,18 +350,20 @@ class RecordDecisionTool(BaseTool):
 
 @ToolRegistry.register("execute_pending_actions")
 class ExecutePendingActionsTool(BaseTool):
-    """Execute all approved (or trivial) actions and return a summary."""
+    """Execute approved actions through an explicitly isolated executor."""
 
     tool_id = "execute_pending_actions"
 
     def __init__(
         self,
         store: Optional[ApprovalStore] = None,
-        executor_fn: Optional[Any] = None,
+        executor: Optional[TrustedProcessExecutor] = None,
+        timeout_seconds: float = 30.0,
     ) -> None:
         self._store = store
-        # executor_fn(action: PendingAction) -> (success: bool, message: str)
-        self._executor_fn = executor_fn
+        self._executor = executor
+        self._timeout_seconds = max(1.0, min(float(timeout_seconds), 300.0))
+        self._owner = f"executor:{uuid.uuid4().hex}"
 
     @property
     def spec(self) -> ToolSpec:
@@ -379,16 +391,29 @@ class ExecutePendingActionsTool(BaseTool):
         store = self._store or get_store()
         action_ids: Optional[List[str]] = params.get("action_ids")
 
-        if action_ids:
-            actions = [a for a in store.list_approved() if a.id in set(action_ids)]
-        else:
-            actions = store.list_approved()
-
         results: List[Dict[str, Any]] = []
-        for action in actions:
+        candidate_ids = (
+            list(action_ids)
+            if action_ids is not None
+            else [a.id for a in store.list_approved()]
+        )
+        for action_id in candidate_ids:
+            action = store.claim_action(
+                action_id,
+                self._owner,
+                lease_seconds=max(30, int(self._timeout_seconds) + 5),
+            )
+            if action is None:
+                continue
             success, message = self._run_action(action)
-            if success:
-                store.update_status(action.id, STATUS_EXECUTED)
+            transitioned = (
+                store.complete_claim(action.id, self._owner)
+                if success
+                else store.fail_claim(action.id, self._owner)
+            )
+            if not transitioned:
+                success = False
+                message = "Execution claim expired or was lost; manual review required"
             results.append(
                 {
                     "id": action.id,
@@ -412,30 +437,31 @@ class ExecutePendingActionsTool(BaseTool):
         )
 
     def _run_action(self, action: PendingAction) -> Tuple[bool, str]:
-        if self._executor_fn is not None:
-            try:
-                return self._executor_fn(action)
-            except Exception as exc:
-                return False, str(exc)
-
-        # Built-in dispatcher — extend as connectors grow
-        payload = action.payload
-        atype = action.action_type
-
+        executor = self._executor
+        if (
+            not isinstance(executor, TrustedProcessExecutor)
+            or executor.handler_name != "mock_sms_draft"
+        ):
+            return False, "Consequential execution requires a trusted mock executor"
+        if executor.timeout_seconds > self._timeout_seconds:
+            return False, "Trusted executor timeout exceeds the action timeout"
         try:
-            if atype == "email_delete":
-                return _exec_email_delete(payload)
-            if atype == "email_archive":
-                return _exec_email_archive(payload)
-            if atype == "sms_send":
-                return _exec_sms_send(payload)
-            if atype == "sms_draft_reply":
-                return _exec_sms_draft_reply(payload)
-            if atype == "calendar_decline":
-                return _exec_calendar_decline(payload)
-            if atype == "calendar_accept":
-                return _exec_calendar_accept(payload)
-            return False, f"No executor registered for action_type '{atype}'"
+            result = executor.execute(
+                {
+                    "contact": action.payload.get("contact"),
+                    "body": action.payload.get("body"),
+                }
+            )
+            if (
+                not isinstance(result, tuple)
+                or len(result) != 2
+                or not isinstance(result[0], bool)
+                or not isinstance(result[1], str)
+            ):
+                return False, "Isolated executor returned an invalid result"
+            return result
+        except TrustedExecutorError as exc:
+            return False, str(exc)
         except Exception as exc:
             return False, str(exc)
 
@@ -585,7 +611,8 @@ def parse_approval_response(
             pending = s.list_pending()
             for action in pending:
                 new_status = STATUS_APPROVED if approved else STATUS_DENIED
-                s.update_status(action.id, new_status)
+                if not s.compare_and_set_status(action.id, STATUS_PENDING, new_status):
+                    continue
                 if always and action.tier in (TIER_LOW, TIER_MEDIUM):
                     decision = (
                         DECISION_ALWAYS_APPROVE if approved else DECISION_ALWAYS_DENY
@@ -599,7 +626,8 @@ def parse_approval_response(
             if action is None:
                 continue
             new_status = STATUS_APPROVED if approved else STATUS_DENIED
-            s.update_status(target, new_status)
+            if not s.compare_and_set_status(target, STATUS_PENDING, new_status):
+                continue
             remember = always and action.tier in (TIER_LOW, TIER_MEDIUM)
             if remember:
                 decision = DECISION_ALWAYS_APPROVE if approved else DECISION_ALWAYS_DENY

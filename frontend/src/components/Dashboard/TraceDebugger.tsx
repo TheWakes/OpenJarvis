@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { GitBranch, Clock, ChevronRight, ChevronDown } from 'lucide-react';
-import { getBase, authHeaders } from '../../lib/api';
+import { fetchTraces } from '../../lib/api';
 
 interface TraceStepData {
   model?: string;
@@ -123,12 +123,9 @@ export function TraceDebugger() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchTraces = useCallback(async () => {
+  const loadTraces = useCallback(async () => {
     try {
-      const base = getBase();
-      const res = await fetch(`${base}/v1/traces?limit=50`, { headers: authHeaders() });
-      if (!res.ok) throw new Error();
-      const data = await res.json();
+      const data = await fetchTraces(50) as { traces?: TraceSummary[] };
       setTraces(data.traces || []);
       setError(null);
     } catch {
@@ -137,8 +134,8 @@ export function TraceDebugger() {
   }, []);
 
   useEffect(() => {
-    fetchTraces();
-  }, [fetchTraces]);
+    loadTraces();
+  }, [loadTraces]);
 
   const selected = traces.find((t) => t.id === selectedId);
 

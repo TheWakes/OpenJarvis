@@ -364,6 +364,21 @@ export async function fetchTelemetry(): Promise<unknown> {
   return res.json();
 }
 
+export interface SystemMetrics {
+  available: boolean;
+  error: string | null;
+  cpu_percent: number | null;
+  memory_percent: number | null;
+  memory_used_bytes: number | null;
+  memory_total_bytes: number | null;
+}
+
+export async function fetchSystemMetrics(): Promise<SystemMetrics> {
+  const res = await apiFetch(`/v1/telemetry/system`);
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  return res.json();
+}
+
 export async function fetchTraces(limit: number = 50): Promise<unknown> {
   if (isTauri()) {
     try {
@@ -1182,6 +1197,15 @@ export async function getMemoryConfig(): Promise<MemoryConfig> {
   return res.json();
 }
 
+export async function deleteAllMemory(): Promise<void> {
+  const res = await apiFetch('/v1/memory', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  });
+  if (!res.ok) throw new Error(await memoryErrorDetail(res, 'Memory deletion failed'));
+}
+
 // ---------------------------------------------------------------------------
 // Approvals
 // ---------------------------------------------------------------------------
@@ -1213,6 +1237,73 @@ export async function approveAction(actionId: string): Promise<void> {
 export async function denyAction(actionId: string): Promise<void> {
   const res = await apiFetch(`/v1/approvals/${actionId}/deny`, { method: 'POST' });
   if (!res.ok) throw new Error(`Failed: ${res.status}`);
+}
+
+// ---------------------------------------------------------------------------
+// Automation tasks
+// ---------------------------------------------------------------------------
+
+export type AutomationState =
+  | 'pending'
+  | 'awaiting_approval'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface AutomationTask {
+  task_id: string;
+  description: string;
+  steps: Array<Record<string, unknown>>;
+  state: AutomationState;
+  consequential: boolean;
+  permission_key: string;
+  capability: string;
+  resource: string;
+  retry_limit: number;
+  retries: number;
+  progress: number;
+  error: string | null;
+  approval_id: string | null;
+  created_at: number;
+}
+
+export async function fetchAutomationTasks(): Promise<AutomationTask[]> {
+  const res = await apiFetch('/v1/automation/tasks');
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  const data = await res.json();
+  return data.tasks || [];
+}
+
+export async function createAutomationTask(
+  task: Pick<AutomationTask, 'description' | 'steps'> &
+    Partial<Pick<AutomationTask, 'consequential' | 'permission_key' | 'capability' | 'resource' | 'retry_limit'>>,
+): Promise<AutomationTask> {
+  const res = await apiFetch('/v1/automation/tasks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(task),
+  });
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  return res.json();
+}
+
+export async function approveAutomationTask(taskId: string): Promise<AutomationTask> {
+  const res = await apiFetch(`/v1/automation/tasks/${taskId}/approve`, { method: 'POST' });
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  return res.json();
+}
+
+export async function denyAutomationTask(taskId: string): Promise<AutomationTask> {
+  const res = await apiFetch(`/v1/automation/tasks/${taskId}/deny`, { method: 'POST' });
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  return res.json();
+}
+
+export async function cancelAutomationTask(taskId: string): Promise<AutomationTask> {
+  const res = await apiFetch(`/v1/automation/tasks/${taskId}/cancel`, { method: 'POST' });
+  if (!res.ok) throw new Error(`Failed: ${res.status}`);
+  return res.json();
 }
 
 // ---------------------------------------------------------------------------
