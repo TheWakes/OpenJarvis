@@ -11,11 +11,11 @@ import json
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
+from openjarvis.automation.process_executor import TrustedProcessExecutor
 from openjarvis.security.types import SecurityEvent, SecurityEventType
 from openjarvis.tools.approval_store import (
     STATUS_APPROVED,
@@ -63,8 +63,7 @@ class TaskPlan:
         return result
 
 
-Executor = Callable[[dict[str, Any]], Any]
-DEFAULT_STEP_TIMEOUT_SECONDS = 30.0
+Executor = TrustedProcessExecutor
 
 
 class TaskOrchestrator:
@@ -282,9 +281,11 @@ class TaskOrchestrator:
                 raise RuntimeError("Task is not ready to run")
             if executor is None:
                 raise RuntimeError("No automation executor is configured")
-            if getattr(executor, "isolated", False) is not True:
+            if not isinstance(executor, TrustedProcessExecutor):
                 task.state = AutomationState.FAILED
-                task.error = "Consequential execution requires an isolated executor"
+                task.error = (
+                    "Consequential execution requires a trusted process executor"
+                )
                 self._audit(task, "execution_failed")
                 if self._history_store is not None:
                     self._history_store.save(task)
@@ -334,7 +335,7 @@ class TaskOrchestrator:
                 attempts = 0
                 while True:
                     try:
-                        self._run_step_with_timeout(executor, step)
+                        executor.execute(step)
                         break
                     except Exception as exc:
                         attempts += 1
@@ -351,22 +352,3 @@ class TaskOrchestrator:
         if self._history_store is not None:
             self._history_store.save(task)
         return task
-
-    @staticmethod
-    def _run_step_with_timeout(executor: Executor, step: dict[str, Any]) -> None:
-        timeout = float(
-            getattr(executor, "timeout_seconds", DEFAULT_STEP_TIMEOUT_SECONDS)
-        )
-        if timeout <= 0 or timeout > 300:
-            raise RuntimeError("Executor timeout must be between 0 and 300 seconds")
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="isolated-step")
-        future = pool.submit(executor, step)
-        try:
-            future.result(timeout=timeout)
-        except TimeoutError as exc:
-            future.cancel()
-            raise RuntimeError(
-                f"Execution timed out after {timeout:.0f} seconds"
-            ) from exc
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)

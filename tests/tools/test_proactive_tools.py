@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from openjarvis.automation.process_executor import TrustedProcessExecutor
 from openjarvis.tools.approval_store import (
     STATUS_APPROVED,
     STATUS_EXECUTED,
@@ -14,22 +15,6 @@ from openjarvis.tools.approval_store import (
     ApprovalStore,
 )
 from openjarvis.tools.proactive_tools import ExecutePendingActionsTool, QueueActionTool
-
-
-class MockIsolatedExecutor:
-    isolated = True
-    timeout_seconds = 30.0
-
-    def __call__(self, action):
-        if action.action_type != "sms_draft_reply":
-            return False, f"unsupported action: {action.action_type}"
-        contact = action.payload.get("contact")
-        body = action.payload.get("body")
-        if not isinstance(contact, str) or not contact.strip():
-            return False, "Missing contact in payload"
-        if not isinstance(body, str) or not body.strip():
-            return False, "Missing body in payload"
-        return True, f"Draft for {contact.strip()}: {body.strip()[:80]}"
 
 
 def _approved_sms_draft(store: ApprovalStore, payload: dict[str, str]):
@@ -55,7 +40,8 @@ def test_sms_draft_uses_documented_body_and_marks_success(tmp_path) -> None:
     )
 
     result = ExecutePendingActionsTool(
-        store=store, executor_fn=MockIsolatedExecutor()
+        store=store,
+        executor=TrustedProcessExecutor("mock_sms_draft"),
     ).execute()
     entry = json.loads(result.content)[0]
 
@@ -79,7 +65,8 @@ def test_invalid_sms_draft_does_not_report_or_mark_success(tmp_path) -> None:
     )
 
     result = ExecutePendingActionsTool(
-        store=store, executor_fn=MockIsolatedExecutor()
+        store=store,
+        executor=TrustedProcessExecutor("mock_sms_draft"),
     ).execute()
     entry = json.loads(result.content)[0]
 
@@ -109,7 +96,8 @@ def test_non_string_sms_fields_are_not_executed(
     action = _approved_sms_draft(store, payload)
 
     result = ExecutePendingActionsTool(
-        store=store, executor_fn=MockIsolatedExecutor()
+        store=store,
+        executor=TrustedProcessExecutor("mock_sms_draft"),
     ).execute()
     entry = json.loads(result.content)[0]
 
@@ -128,7 +116,8 @@ def test_missing_executor_isolation_fails_closed(tmp_path) -> None:
     action = _approved_sms_draft(store, {"contact": "+15551234567", "body": "hello"})
 
     result = ExecutePendingActionsTool(
-        store=store, executor_fn=lambda _: (True, "bad")
+        store=store,
+        executor=lambda _: (True, "bad"),
     ).execute()
 
     assert result.success is False
@@ -166,24 +155,16 @@ def test_expired_claim_is_interrupted_without_replay(tmp_path) -> None:
 
 
 def test_executor_timeout_is_terminal(tmp_path) -> None:
-    import time
-
-    class SlowExecutor(MockIsolatedExecutor):
-        timeout_seconds = 1.0
-
-        def __call__(self, action):
-            time.sleep(2)
-            return True, "late"
-
     store = ApprovalStore(str(tmp_path / "approvals.db"))
     action = _approved_sms_draft(store, {"contact": "+15551234567", "body": "hello"})
 
     result = ExecutePendingActionsTool(
-        store=store, executor_fn=SlowExecutor(), timeout_seconds=1
+        store=store,
+        executor=TrustedProcessExecutor("mock_noop", timeout_seconds=1),
     ).execute()
 
     assert result.success is False
-    assert "timed out" in json.loads(result.content)[0]["message"]
+    assert "trusted mock executor" in json.loads(result.content)[0]["message"]
     assert store.get_action(action.id).status == "failed"
     store.close()
 

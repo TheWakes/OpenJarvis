@@ -26,9 +26,12 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from typing import Any, Dict, List, Optional, Tuple
 
+from openjarvis.automation.process_executor import (
+    TrustedExecutorError,
+    TrustedProcessExecutor,
+)
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
@@ -354,12 +357,11 @@ class ExecutePendingActionsTool(BaseTool):
     def __init__(
         self,
         store: Optional[ApprovalStore] = None,
-        executor_fn: Optional[Any] = None,
+        executor: Optional[TrustedProcessExecutor] = None,
         timeout_seconds: float = 30.0,
     ) -> None:
         self._store = store
-        # executor_fn(action: PendingAction) -> (success: bool, message: str)
-        self._executor_fn = executor_fn
+        self._executor = executor
         self._timeout_seconds = max(1.0, min(float(timeout_seconds), 300.0))
         self._owner = f"executor:{uuid.uuid4().hex}"
 
@@ -435,16 +437,21 @@ class ExecutePendingActionsTool(BaseTool):
         )
 
     def _run_action(self, action: PendingAction) -> Tuple[bool, str]:
-        executor = self._executor_fn
-        if executor is None or getattr(executor, "isolated", False) is not True:
-            return False, "Consequential execution requires an isolated executor"
-
-        timeout = float(getattr(executor, "timeout_seconds", self._timeout_seconds))
-        timeout = max(1.0, min(timeout, self._timeout_seconds))
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="isolated-action")
-        future = pool.submit(executor, action)
+        executor = self._executor
+        if (
+            not isinstance(executor, TrustedProcessExecutor)
+            or executor.handler_name != "mock_sms_draft"
+        ):
+            return False, "Consequential execution requires a trusted mock executor"
+        if executor.timeout_seconds > self._timeout_seconds:
+            return False, "Trusted executor timeout exceeds the action timeout"
         try:
-            result = future.result(timeout=timeout)
+            result = executor.execute(
+                {
+                    "contact": action.payload.get("contact"),
+                    "body": action.payload.get("body"),
+                }
+            )
             if (
                 not isinstance(result, tuple)
                 or len(result) != 2
@@ -453,13 +460,10 @@ class ExecutePendingActionsTool(BaseTool):
             ):
                 return False, "Isolated executor returned an invalid result"
             return result
-        except TimeoutError:
-            future.cancel()
-            return False, f"Execution timed out after {timeout:.0f} seconds"
+        except TrustedExecutorError as exc:
+            return False, str(exc)
         except Exception as exc:
             return False, str(exc)
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
 
 
 # ---------------------------------------------------------------------------
