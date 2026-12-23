@@ -18,6 +18,10 @@
     "*.dll",
     "LICENSE*",
     "lib/ollama/*.dll",
-    "lib/ollama/*.exe"
+    "lib/ollama/*.exe",
+    "lib/ollama/CPP_HTTPLIB_LICENSE",
+    "lib/ollama/GO_LICENSE",
+    "lib/ollama/LLAMA_CPP_LICENSE",
+    "lib/ollama/LLAMA_CPP_VENDORS_LICENSE"
   ]
 }
