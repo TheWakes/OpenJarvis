@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "target": "x86_64-pc-windows-msvc",
+  "ollama_version": "v0.40.25",
+  "release_api_url": "https://api.github.com/repos/ollama/ollama/releases/488923813",
+  "archive_name": "ollama-windows-amd64.zip",
+  "archive_url": "https://github.com/ollama/ollama/releases/download/v0.40.25/ollama-windows-amd64.zip",
+  "archive_sha256": "200af8fb0c11526e1f35fff6302edd18908e571da77d30a228eeed49a73b0ec1",
+  "archive_sha256_source": "GitHub release asset digest reported by the official Ollama release API",
+  "pe_machine": "0x8664",
+  "required_runtime_files": [
+    "lib/ollama/llama-server.exe"
+  ],
+  "required_runtime_globs": [
+    "lib/ollama/*.dll"
+  ],
+  "allowed_runtime_globs": [
+    "*.dll",
+    "LICENSE*",
+    "lib/ollama/*.dll",
+    "lib/ollama/*.exe"
+  ]
+}

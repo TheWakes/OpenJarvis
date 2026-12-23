@@ -52,38 +52,10 @@ jobs:
           $binaries = Join-Path $PWD 'frontend/src-tauri/binaries'
           $sidecar = Join-Path $binaries "ollama-$target.exe"
           $runtime = Join-Path $binaries "ollama-runtime-$target"
-          $server = Join-Path $runtime 'lib/ollama/llama-server.exe'
-
-          function Assert-X64Pe([string] $Path) {
-            if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-              throw "Missing required executable: $Path"
-            }
-            $bytes = [IO.File]::ReadAllBytes($Path)
-            if ($bytes.Length -lt 70 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
-              throw "Invalid DOS header: $Path"
-            }
-            $offset = [BitConverter]::ToInt32($bytes, 0x3C)
-            if ($offset -lt 0 -or $offset + 6 -gt $bytes.Length) {
-              throw "Invalid PE offset: $Path"
-            }
-            if ([Text.Encoding]::ASCII.GetString($bytes, $offset, 4) -ne "PE`0`0") {
-              throw "Invalid PE signature: $Path"
-            }
-            $machine = [BitConverter]::ToUInt16($bytes, $offset + 4)
-            if ($machine -ne 0x8664) {
-              throw "Unexpected PE machine 0x{0:X4} in {1}" -f $machine, $Path
-            }
-          }
-
-          Assert-X64Pe $sidecar
-          Assert-X64Pe $server
-          if (-not (Test-Path -LiteralPath $runtime -PathType Container)) {
-            throw "Missing runtime directory: $runtime"
-          }
+          python frontend/src-tauri/scripts/verify-windows-runtime.py `
+            --sidecar $sidecar --runtime $runtime `
+            --manifest frontend/src-tauri/runtime-manifests/windows-x64.json
           $runtimeFiles = @(Get-ChildItem -LiteralPath $runtime -Recurse -File)
-          if ($runtimeFiles.Count -eq 0) {
-            throw "Runtime directory is empty: $runtime"
-          }
 
           $manifest = Join-Path $env:GITHUB_WORKSPACE 'windows-x64-runtime-sha256.txt'
           @($sidecar, $runtimeFiles.FullName) |

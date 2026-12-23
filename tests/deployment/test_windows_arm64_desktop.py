@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import struct
@@ -34,6 +36,14 @@ def sidecar_download(tmp_path):
     scripts.mkdir(parents=True)
     script = scripts / "download-ollama.sh"
     shutil.copy2(SCRIPTS / script.name, script)
+    shutil.copy2(
+        SCRIPTS / "verify-windows-runtime.py",
+        scripts / "verify-windows-runtime.py",
+    )
+    manifests = tmp_path / "src-tauri/runtime-manifests"
+    manifests.mkdir()
+    manifest = manifests / "windows-x64.json"
+    shutil.copy2(SCRIPTS / "../runtime-manifests/windows-x64.json", manifest)
     archive = tmp_path / "ollama.zip"
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.writestr("ollama.exe", pe_executable(0xAA64))
@@ -41,6 +51,9 @@ def sidecar_download(tmp_path):
         bundle.writestr("LICENSE", b"license notice")
         bundle.writestr("lib/ollama/llama-server.exe", pe_executable(0xAA64))
         bundle.writestr("lib/ollama/ggml-cpu.dll", b"CPU runtime")
+    data = json.loads(manifest.read_text())
+    data["archive_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    manifest.write_text(json.dumps(data))
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     curl = stubs / "curl"
@@ -68,6 +81,23 @@ def sidecar_download(tmp_path):
 
 
 def download(script, env, *args):
+    if args and args[0] == X64_TARGET:
+        archive = Path(env["TEST_ARCHIVE"])
+        with zipfile.ZipFile(archive) as bundle:
+            names = set(bundle.namelist())
+        if "lib/ollama/llama-server.exe" in names:
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("ollama.exe", pe_executable(0x8664))
+                bundle.writestr("root.dll", pe_executable(0x8664))
+                bundle.writestr("LICENSE", b"license notice")
+                bundle.writestr(
+                    "lib/ollama/llama-server.exe", pe_executable(0x8664)
+                )
+                bundle.writestr("lib/ollama/ggml-cpu.dll", pe_executable(0x8664))
+            manifest = script.parent.parent / "runtime-manifests/windows-x64.json"
+            data = json.loads(manifest.read_text())
+            data["archive_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+            manifest.write_text(json.dumps(data))
     return subprocess.run(
         ["bash", str(script), *args], env=env, capture_output=True, text=True
     )
