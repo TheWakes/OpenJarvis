@@ -18,6 +18,37 @@ SCRIPTS = ROOT / "frontend/src-tauri/scripts"
 TARGET = "x86_64-pc-windows-msvc"
 
 
+def bash_command(path: Path) -> list[str]:
+    """Use Git Bash on Windows, whose native path handling is supported."""
+    resolved = str(path.resolve())
+    if os.name != "nt":
+        return ["bash", resolved]
+    candidates = [
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        / "Git/bin/bash.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        / "Git/bin/bash.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return [str(candidate), resolved]
+    return ["bash", resolved]
+
+
+def bash_search_path(path: str) -> str:
+    if os.name != "nt":
+        return path
+    converted = []
+    for entry in path.split(os.pathsep):
+        drive, tail = os.path.splitdrive(entry)
+        if drive:
+            entry = f"/{drive[0].lower()}{tail.replace(os.sep, '/')}"
+        else:
+            entry = entry.replace(os.sep, "/")
+        converted.append(entry)
+    return ":".join(converted)
+
+
 def pe(machine: int) -> bytes:
     header = bytearray(128)
     header[:2] = b"MZ"
@@ -58,9 +89,15 @@ def staging(tmp_path: Path):
         'cp "$TEST_ARCHIVE" "$2"\n'
     )
     curl.chmod(0o755)
+    bash_env = stubs / "bash-env"
+    bash_env.write_text(
+        'curl() { while [ "$1" != "-o" ]; do shift; done; '
+        'cp "$TEST_ARCHIVE" "$2"; }\n'
+    )
     env = {
         **os.environ,
-        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+        "PATH": f"{bash_search_path(str(stubs))}:{bash_search_path(os.environ['PATH'])}",
+        "BASH_ENV": str(bash_env),
         "TEST_ARCHIVE": str(archive),
     }
     return tmp_path, archive, env, manifest
@@ -69,7 +106,7 @@ def staging(tmp_path: Path):
 def run_stage(staging, archive: Path | None = None):
     root, _, env, _ = staging
     return subprocess.run(
-        ["bash", str(root / "src-tauri/scripts/download-ollama.sh"), TARGET],
+        [*bash_command(root / "src-tauri/scripts/download-ollama.sh"), TARGET],
         env=env,
         capture_output=True,
         text=True,
@@ -89,6 +126,51 @@ def rewrite_archive(staging, files: dict[str, bytes]) -> None:
 def test_successful_verified_staging(staging):
     result = run_stage(staging)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_tampered_archive_is_rejected(staging):
+    result = run_stage(staging)
+    assert result.returncode == 0, result.stdout + result.stderr
+    _, archive, env, _ = staging
+    archive.write_bytes(archive.read_bytes() + b"tampered")
+    binaries = Path(env["TEST_ARCHIVE"]).parent / "src-tauri/binaries"
+    shutil.rmtree(binaries)
+    result = run_stage(staging)
+    assert result.returncode != 0
+    assert "SHA-256 mismatch" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "/absolute.exe",
+        "../traversal.exe",
+        "nested/../traversal.exe",
+        "duplicate.exe",
+        "symlink.exe",
+    ],
+)
+def test_unsafe_zip_entry_is_rejected(staging, entry):
+    _, archive, _, manifest = staging
+    with zipfile.ZipFile(archive, "w") as bundle:
+        if entry == "symlink.exe":
+            symlink = zipfile.ZipInfo(entry)
+            symlink.create_system = 3
+            symlink.external_attr = 0o120777 << 16
+            bundle.writestr(symlink, b"target")
+        else:
+            bundle.writestr(entry, pe(0x8664))
+        if entry == "duplicate.exe":
+            bundle.writestr(entry, pe(0x8664))
+        bundle.writestr("ollama.exe", pe(0x8664))
+        bundle.writestr("lib/ollama/llama-server.exe", pe(0x8664))
+        bundle.writestr("lib/ollama/ggml-cpu.dll", pe(0x8664))
+    data = json.loads(manifest.read_text())
+    data["archive_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    manifest.write_text(json.dumps(data))
+    result = run_stage(staging)
+    assert result.returncode != 0
+    assert "ZIP" in result.stdout or "ZIP" in result.stderr
 
 
 def test_hash_mismatch_fails_closed(staging):
@@ -149,6 +231,31 @@ def test_stale_cache_is_restaged(staging):
     result = run_stage(staging)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (binaries / f"ollama-{TARGET}.exe").read_bytes() == pe(0x8664)
+    assert (binaries / f"ollama-runtime-{TARGET}.sha256").read_text().strip()
+
+
+def test_unauthenticated_cache_is_restaged(staging):
+    root, _, _, _ = staging
+    binaries = root / "src-tauri/binaries"
+    binaries.mkdir(parents=True)
+    (binaries / f"ollama-{TARGET}.exe").write_bytes(pe(0x8664))
+    runtime = binaries / f"ollama-runtime-{TARGET}"
+    (runtime / "lib/ollama").mkdir(parents=True)
+    (runtime / "lib/ollama/llama-server.exe").write_bytes(pe(0x8664))
+    (runtime / "lib/ollama/ggml-cpu.dll").write_bytes(pe(0x8664))
+    result = run_stage(staging)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_tampered_cached_file_is_restaged(staging):
+    root, _, _, _ = staging
+    result = run_stage(staging)
+    assert result.returncode == 0, result.stdout + result.stderr
+    sidecar = root / f"src-tauri/binaries/ollama-{TARGET}.exe"
+    sidecar.write_bytes(b"tampered")
+    result = run_stage(staging)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert sidecar.read_bytes() == pe(0x8664)
 
 
 def test_unexpected_runtime_file_fails_closed(staging):

@@ -65,6 +65,7 @@ case "$TARGET" in
 esac
 OUT_FILE="$BINARIES_DIR/ollama-${TARGET}${SUFFIX}"
 RUNTIME_DIR="$BINARIES_DIR/ollama-runtime-${TARGET}"
+CACHE_DIGEST_FILE="$BINARIES_DIR/ollama-runtime-${TARGET}.sha256"
 MANIFEST_FILE="$SCRIPT_DIR/../runtime-manifests/windows-x64.json"
 VERIFY_SCRIPT="$SCRIPT_DIR/verify-windows-runtime.py"
 
@@ -102,15 +103,26 @@ if [ "$TARGET" = "x86_64-pc-windows-msvc" ] && [ -z "$PYTHON_BIN" ]; then
 fi
 
 # Windows inference also needs the archive's DLLs and lib/ollama runners.
+if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
+    EXPECTED_SHA256="$(manifest_value archive_sha256)"
+fi
+
 if [ -f "$OUT_FILE" ] && { [ "$SUFFIX" != ".exe" ] || [ -d "$RUNTIME_DIR/lib/ollama" ]; }; then
     if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
-        if "$PYTHON_BIN" "$VERIFY_SCRIPT" --sidecar "$OUT_FILE" --runtime "$RUNTIME_DIR" --manifest "$MANIFEST_FILE"; then
-            echo "Already exists and passed manifest validation: $OUT_FILE"
+        CACHED_SHA256=""
+        if [ -f "$CACHE_DIGEST_FILE" ]; then
+            CACHED_SHA256="$(grep -o '"archive_sha256": "[^"]*"' "$CACHE_DIGEST_FILE" | sed 's/.*"archive_sha256": "//; s/"$//' || true)"
+        fi
+        if [ "$CACHED_SHA256" = "$(printf '%s' "$EXPECTED_SHA256" | tr '[:upper:]' '[:lower:]')" ] \
+            && "$PYTHON_BIN" "$VERIFY_SCRIPT" --sidecar "$OUT_FILE" --runtime "$RUNTIME_DIR" \
+                --manifest "$MANIFEST_FILE" --cache-metadata "$CACHE_DIGEST_FILE"; then
+            echo "Already exists with authenticated provenance and passed manifest validation: $OUT_FILE"
             exit 0
         fi
-        echo "Existing Windows x64 runtime failed validation; restaging." >&2
+        echo "Existing Windows x64 runtime is missing authenticated provenance or failed validation; restaging." >&2
         rm -f "$OUT_FILE"
         rm -rf "$RUNTIME_DIR"
+        rm -f "$CACHE_DIGEST_FILE"
     else
         echo "Already exists: $OUT_FILE"
         echo "Delete it first to re-download."
@@ -164,6 +176,10 @@ if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
         exit 1
     fi
     echo "Verified archive SHA-256: $ACTUAL_SHA256"
+    if ! "$PYTHON_BIN" "$VERIFY_SCRIPT" --archive "$ARCHIVE_FILE"; then
+        echo "Archive ZIP safety validation failed." >&2
+        exit 1
+    fi
 fi
 
 echo "Extracting..."
@@ -237,7 +253,8 @@ fi
 cp "$OLLAMA_BIN" "$OUT_FILE"
 chmod +x "$OUT_FILE"
 if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
-    "$PYTHON_BIN" "$VERIFY_SCRIPT" --sidecar "$OUT_FILE" --runtime "$RUNTIME_DIR" --manifest "$MANIFEST_FILE"
+    "$PYTHON_BIN" "$VERIFY_SCRIPT" --sidecar "$OUT_FILE" --runtime "$RUNTIME_DIR" \
+        --manifest "$MANIFEST_FILE" --cache-metadata "$CACHE_DIGEST_FILE" --write-cache
 fi
 
 echo "Saved to: $OUT_FILE"
