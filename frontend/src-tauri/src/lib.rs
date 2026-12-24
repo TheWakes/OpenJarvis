@@ -8,6 +8,7 @@ use tokio::sync::Mutex;
 
 const OLLAMA_PORT: u16 = 11434;
 const JARVIS_PORT: u16 = 8000;
+const VALIDATION_API_BASE: Option<&str> = option_env!("OPENJARVIS_VALIDATION_API_URL");
 #[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
 const DESKTOP_UV_SYNC_COMMAND: &str =
     "uv sync --extra desktop --extra inference-cloud --extra inference-google --group desktop-native --inexact";
@@ -1051,6 +1052,14 @@ fn check_jarvis_port_available() -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
+    if uses_external_backend(VALIDATION_API_BASE) {
+        let mut s = status.lock().await;
+        s.server_ready = true;
+        s.phase = "ready".into();
+        s.detail = "Using external validation backend.".into();
+        return;
+    }
+
     // Never infer consent from a missing or malformed config. A fresh desktop
     // install must persist an explicit source choice before this function can
     // launch Ollama, contact a custom endpoint, or download a model.
@@ -1751,8 +1760,18 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
 // Tauri commands
 // ---------------------------------------------------------------------------
 
+fn resolve_api_base(validation_api_base: Option<&str>) -> String {
+    validation_api_base
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}", JARVIS_PORT))
+}
+
+fn uses_external_backend(validation_api_base: Option<&str>) -> bool {
+    validation_api_base.is_some()
+}
+
 fn api_base() -> String {
-    format!("http://127.0.0.1:{}", JARVIS_PORT)
+    resolve_api_base(VALIDATION_API_BASE)
 }
 
 #[tauri::command]
@@ -3988,6 +4007,17 @@ mod tests {
             .serve_args
             .windows(2)
             .any(|w| w == ["--agent", "orchestrator"]));
+    }
+
+    #[test]
+    fn validation_profile_uses_isolated_api_without_changing_default() {
+        assert_eq!(
+            resolve_api_base(Some("http://127.0.0.1:8001")),
+            "http://127.0.0.1:8001"
+        );
+        assert_eq!(resolve_api_base(None), "http://127.0.0.1:8000");
+        assert!(uses_external_backend(Some("http://127.0.0.1:8001")));
+        assert!(!uses_external_backend(None));
     }
 
     #[test]

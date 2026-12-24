@@ -57,6 +57,7 @@ export async function initApiBase(): Promise<void> {
 }
 
 const DESKTOP_API_FALLBACK = 'http://127.0.0.1:8000';
+const IS_VALIDATION_PROFILE = import.meta.env.VITE_OPENJARVIS_VALIDATION_PROFILE === '1';
 
 const getSettingsApiUrl = (): string => {
   try {
@@ -70,6 +71,10 @@ const getSettingsApiUrl = (): string => {
 };
 
 export const getBase = (): string => {
+  if (IS_VALIDATION_PROFILE) {
+    if (isTauri()) return _tauriApiBase || import.meta.env.VITE_API_URL || 'http://127.0.0.1:8001';
+    return import.meta.env.VITE_API_URL || 'http://127.0.0.1:8001';
+  }
   const settingsUrl = getSettingsApiUrl();
   if (settingsUrl) return settingsUrl;
   if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;

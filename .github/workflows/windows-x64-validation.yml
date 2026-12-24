@@ -2,6 +2,12 @@ name: Windows x64 Source Validation
 
 on:
   workflow_dispatch:
+    inputs:
+      validation_profile:
+        description: Build the isolated desktop validation profile
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,6 +42,21 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci --ignore-scripts
+
+      - name: Select isolated validation profile
+        if: inputs.validation_profile == true
+        shell: pwsh
+        run: |
+          "OPENJARVIS_VALIDATION_API_URL=http://127.0.0.1:8001" >> $env:GITHUB_ENV
+          "VITE_OPENJARVIS_VALIDATION_PROFILE=1" >> $env:GITHUB_ENV
+          "VITE_API_URL=http://127.0.0.1:8001" >> $env:GITHUB_ENV
+          "TAURI_CONFIG=src-tauri/tauri.validation.conf.json" >> $env:GITHUB_ENV
+
+      - name: Select standard validation profile
+        if: inputs.validation_profile != true
+        shell: pwsh
+        run: |
+          "TAURI_CONFIG=src-tauri/tauri.runtime.validation.conf.json" >> $env:GITHUB_ENV
 
       - name: Stage Windows x64 Ollama runtime
         shell: bash
@@ -75,19 +96,30 @@ jobs:
         working-directory: frontend
         shell: pwsh
         run: |
-          $config = @{
-            bundle = @{
-              externalBin = @('binaries/ollama')
-              resources = @{
-                'binaries/ollama-runtime-x86_64-pc-windows-msvc/' = './'
-              }
+          $ErrorActionPreference = 'Stop'
+          $configPath = Join-Path (Get-Location) $env:TAURI_CONFIG
+          if ($env:TAURI_CONFIG -eq 'src-tauri/tauri.validation.conf.json') {
+            if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
+              throw "Missing dedicated validation configuration: $configPath"
             }
+            $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+            if ($config.identifier -ne 'com.openjarvis.desktop.validation') {
+              throw "Unexpected validation application identifier: $($config.identifier)"
+            }
+          } else {
+            $config = [pscustomobject]@{}
           }
-          $config | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath 'src-tauri/tauri.validation.conf.json' -Encoding utf8
+          $config | Add-Member -NotePropertyName bundle -NotePropertyValue ([pscustomobject]@{
+            externalBin = @('binaries/ollama')
+            resources = [pscustomobject]@{
+              'binaries/ollama-runtime-x86_64-pc-windows-msvc/' = './'
+            }
+          }) -Force
+          $config | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $configPath -Encoding utf8
 
       - name: Build Tauri source
         working-directory: frontend
-        run: npx tauri build --debug --no-bundle --config src-tauri/tauri.validation.conf.json
+        run: npx tauri build --debug --no-bundle --config $env:TAURI_CONFIG
 
       - name: Validate generated desktop executable
         shell: pwsh
