@@ -61,6 +61,97 @@ def test_stable_without_certificate_stops_before_cleanup(tmp_path):
         release_plan(tmp_path, "refs/tags/desktop-v1.0.6", "")
 
 
+@pytest.mark.parametrize(
+    ("ref", "ref_name", "tags", "version", "tauri_version", "release_tag"),
+    [
+        ("refs/heads/main", "main", [], "1.0.2.dev1", "1.0.2-1", "desktop-edge"),
+        (
+            "refs/heads/main",
+            "main",
+            ["v2.3.9.dev2", "desktop-v9.0.0"],
+            "1.0.2.dev1",
+            "1.0.2-1",
+            "desktop-edge",
+        ),
+        (
+            "refs/heads/main",
+            "main",
+            ["v2.3.4", "v2.3.9.dev2", "desktop-v9.0.0"],
+            "2.3.5.dev1",
+            "2.3.5-1",
+            "desktop-edge",
+        ),
+        (
+            "refs/tags/v2.3.5.dev12",
+            "v2.3.5.dev12",
+            [],
+            "2.3.5.dev12",
+            "2.3.5-12",
+            "desktop-edge",
+        ),
+        (
+            "refs/tags/desktop-v2.3.5",
+            "desktop-v2.3.5",
+            [],
+            "2.3.5",
+            "2.3.5",
+            "desktop-v2.3.5",
+        ),
+    ],
+)
+def test_desktop_release_versions(
+    tmp_path, ref, ref_name, tags, version, tauri_version, release_tag
+):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(tmp_path),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "test",
+        ],
+        check=True,
+    )
+    for tag in tags:
+        subprocess.run(["git", "-C", str(tmp_path), "tag", tag], check=True)
+    config = tmp_path / "frontend/src-tauri/tauri.conf.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"version": "1.0.1"}')
+    jobs = yaml.safe_load((ROOT / ".github/workflows/desktop.yml").read_text())["jobs"]
+    script = next(
+        step["run"]
+        for step in jobs["build-and-release"]["steps"]
+        if step.get("id") == "release-info"
+    )
+    script = script.replace("${{ github.ref }}", ref).replace(
+        "${{ github.ref_name }}", ref_name
+    )
+    output = tmp_path / "output"
+    result = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "GITHUB_OUTPUT": str(output)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert values["version"] == version
+    assert values["tauri_version"] == tauri_version
+    assert values["tag"] == release_tag
+    assert values["prerelease"] == (
+        "false" if release_tag.startswith("desktop-v") else "true"
+    )
+
+
 def test_stable_publication_waits_for_every_build_and_manifest():
     jobs = yaml.safe_load((ROOT / ".github/workflows/desktop.yml").read_text())["jobs"]
     build = jobs["build-and-release"]

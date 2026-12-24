@@ -706,14 +706,19 @@ jobs:
             # don't burn the X.Y.Z release-version namespace.
             # pyproject.toml no longer carries a static version (#526), so the
             # base comes from the latest plain release tag (vX.Y.Z), matching
-            # autotag.yml. .dev/.rc/desktop-* tags are excluded.
+            # autotag.yml. .dev/.rc/desktop-* tags are excluded. Untagged
+            # repositories use the desktop config version as their base.
             LATEST_RELEASE=$(git tag --list 'v[0-9]*' --merged HEAD \
-              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
-            if [[ -z "$LATEST_RELEASE" ]]; then
-              echo "::error::No release tag (vX.Y.Z) reachable from HEAD"
+              | sed -nE '/^v[0-9]+\.[0-9]+\.[0-9]+$/p' | sort -V | tail -1)
+            BASE="${LATEST_RELEASE#v}"
+            if [[ -z "$BASE" ]]; then
+              BASE=$(node -p "require('./frontend/src-tauri/tauri.conf.json').version")
+              echo "No release tag reachable from HEAD; using desktop config version $BASE"
+            fi
+            if [[ ! "$BASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Invalid desktop base version: $BASE"
               exit 1
             fi
-            BASE="${LATEST_RELEASE#v}"
             MAJOR=$(echo "$BASE" | cut -d. -f1)
             MINOR=$(echo "$BASE" | cut -d. -f2)
             PATCH=$(echo "$BASE" | cut -d. -f3 | sed -E 's/[^0-9].*$//')
