@@ -397,6 +397,7 @@ def serve(
 
     # Resolve agent
     agent = None
+    approval_bridge = None
     agent_key = agent_name or config.server.agent
     # Tool instances resolved for the primary agent are reused below to build
     # the scheduler's ToolExecutor — avoiding a second full SystemBuilder.build()
@@ -418,6 +419,7 @@ def serve(
         try:
             import openjarvis.agents  # noqa: F401
             from openjarvis.core.registry import AgentRegistry
+            from openjarvis.server.approval_bridge import DesktopApprovalBridge
 
             if AgentRegistry.contains(agent_key):
                 agent_cls = AgentRegistry.get(agent_key)
@@ -477,6 +479,11 @@ def serve(
                         memory_files_config=config.memory_files,
                         system_prompt_config=config.system_prompt,
                     )
+
+                if getattr(agent_cls, "accepts_tools", False):
+                    approval_bridge = DesktopApprovalBridge()
+                    agent_kwargs["interactive"] = True
+                    agent_kwargs["confirm_callback"] = approval_bridge.confirm
 
                 agent = agent_cls(engine, model_name, **agent_kwargs)
                 from openjarvis.security.runtime import wire_agent_security
@@ -794,6 +801,7 @@ def serve(
         agent_scheduler=agent_scheduler,
         mcp_tools=managed_mcp_tools,
         mcp_clients=mcp_clients,
+        approval_bridge=approval_bridge,
         capability_policy=sec.capability_policy,
         rate_limiter=sec.rate_limiter,
         audit_logger=sec.audit_logger,

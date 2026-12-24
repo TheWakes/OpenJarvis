@@ -61,12 +61,12 @@ async def approve_action(action_id: str) -> Dict[str, Any]:
     action = store.get_action(action_id)
     if action is None:
         raise HTTPException(status_code=404, detail="Action not found")
-    store.expire_stale()
-    if not store.compare_and_set_status(action_id, STATUS_PENDING, STATUS_APPROVED):
-        raise HTTPException(
-            status_code=409,
-            detail="Action is no longer pending, is expired, or was already decided",
-        )
+    if not store.update_status_if_current(
+        action_id,
+        STATUS_PENDING,
+        STATUS_APPROVED,
+    ):
+        raise HTTPException(status_code=409, detail="Action is no longer pending")
     logger.info("Action %s approved via UI", action_id)
     return {"status": "approved", "id": action_id}
 
@@ -77,12 +77,12 @@ async def deny_action(action_id: str) -> Dict[str, Any]:
     action = store.get_action(action_id)
     if action is None:
         raise HTTPException(status_code=404, detail="Action not found")
-    store.expire_stale()
-    if not store.compare_and_set_status(action_id, STATUS_PENDING, STATUS_DENIED):
-        raise HTTPException(
-            status_code=409,
-            detail="Action is no longer pending, is expired, or was already decided",
-        )
+    if not store.update_status_if_current(
+        action_id,
+        STATUS_PENDING,
+        STATUS_DENIED,
+    ):
+        raise HTTPException(status_code=409, detail="Action is no longer pending")
     logger.info("Action %s denied via UI", action_id)
     return {"status": "denied", "id": action_id}
 

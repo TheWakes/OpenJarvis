@@ -172,6 +172,7 @@ def create_app(
     speech_backend=None,
     agent_manager=None,
     agent_scheduler=None,
+    approval_bridge=None,
     mcp_tools=None,
     mcp_clients=None,
     capability_policy=None,
@@ -299,6 +300,7 @@ def create_app(
     app.state.speech_backend = speech_backend
     app.state.agent_manager = agent_manager
     app.state.agent_scheduler = agent_scheduler
+    app.state.approval_bridge = approval_bridge
     # Security primitives for the managed-agent HTTP/SSE routes
     # (agent_manager_routes.py). Previously never passed here at all, so
     # every managed agent reached over the network ran with no RBAC gate,
@@ -421,6 +423,14 @@ def create_app(
                 close_memory()
             except Exception:
                 logger.debug("Memory backend shutdown failed", exc_info=True)
+
+        approval_bridge = getattr(app.state, "approval_bridge", None)
+        close_approval_bridge = getattr(approval_bridge, "close", None)
+        if callable(close_approval_bridge):
+            try:
+                close_approval_bridge()
+            except Exception:
+                logger.debug("Approval bridge shutdown failed", exc_info=True)
 
     # Wire up trace store if traces are enabled.
     #
