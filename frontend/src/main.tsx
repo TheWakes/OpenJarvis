@@ -5,7 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import App from './App';
-import { initApiBase } from './lib/api';
+import { initApiBase, isNetworkIsolationEnabled } from './lib/api';
+import { isExternalNavigationUrl } from './lib/network-isolation';
 import { initAnalytics } from './lib/analytics';
 import './index.css';
 
@@ -24,12 +25,29 @@ function applyTheme() {
   } catch { /* use system default */ }
 }
 
+function installNetworkIsolationNavigationGuard() {
+  window.open = (() => null) as typeof window.open;
+  document.addEventListener('click', (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const anchor = target.closest('a');
+    if (!anchor?.href) return;
+    if (isExternalNavigationUrl(anchor.href)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+}
+
 applyTheme();
 
 // Fetch the API base URL from the Tauri backend before rendering.
 // This ensures JARVIS_PORT is defined in one place (the Rust backend).
 // In non-Tauri environments this is a no-op.
 initApiBase().finally(() => {
+  if (isNetworkIsolationEnabled()) {
+    installNetworkIsolationNavigationGuard();
+  }
   // Kick off analytics init in the background — it's never awaited so
   // a slow/failed identity fetch never delays UI render.
   void initAnalytics();

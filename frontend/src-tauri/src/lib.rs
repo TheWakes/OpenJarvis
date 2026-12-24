@@ -6,10 +6,13 @@ use tauri::Manager;
 use tauri_plugin_autostart::MacosLauncher;
 use tokio::sync::Mutex;
 
-const OLLAMA_PORT: u16 = 11434;
+const DEFAULT_OLLAMA_BASE: &str = "http://127.0.0.1:11434";
 const DEFAULT_JARVIS_PORT: u16 = 8000;
 const JARVIS_PORT_ENV: &str = "OPENJARVIS_DESKTOP_PORT";
+const ISOLATION_ENV: &str = "OPENJARVIS_DESKTOP_ISOLATION";
+const OLLAMA_URL_ENV: &str = "OPENJARVIS_DESKTOP_OLLAMA_URL";
 static EFFECTIVE_JARVIS_PORT: OnceLock<u16> = OnceLock::new();
+static EFFECTIVE_OLLAMA_BASE: OnceLock<String> = OnceLock::new();
 
 fn parse_jarvis_port(value: Option<&str>) -> Result<u16, String> {
     let Some(value) = value else {
@@ -36,11 +39,91 @@ fn configured_jarvis_port() -> Result<u16, String> {
     parse_jarvis_port(std::env::var(JARVIS_PORT_ENV).ok().as_deref())
 }
 
+fn network_isolation_enabled() -> bool {
+    matches!(
+        std::env::var(ISOLATION_ENV).as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE")
+    )
+}
+
+fn parse_ollama_base(value: &str) -> Result<String, String> {
+    let Some(rest) = value.strip_prefix("http://") else {
+        return Err(format!(
+            "{} must be an http:// localhost endpoint",
+            OLLAMA_URL_ENV
+        ));
+    };
+    let Some((host, port_text)) = rest.split_once(':') else {
+        return Err(format!("{} must include a localhost port", OLLAMA_URL_ENV));
+    };
+    if host != "127.0.0.1" && host != "localhost" {
+        return Err(format!(
+            "{} must target 127.0.0.1 or localhost",
+            OLLAMA_URL_ENV
+        ));
+    }
+    let port = port_text
+        .parse::<u32>()
+        .map_err(|_| format!("{} must use a numeric localhost port", OLLAMA_URL_ENV))?;
+    let port = u16::try_from(port)
+        .ok()
+        .filter(|port| *port != 0)
+        .ok_or_else(|| format!("{} must use a port between 1 and 65535", OLLAMA_URL_ENV))?;
+    if port == DEFAULT_JARVIS_PORT || port == 11434 {
+        return Err(format!(
+            "{} cannot use a production endpoint",
+            OLLAMA_URL_ENV
+        ));
+    }
+    Ok(format!("http://127.0.0.1:{port}"))
+}
+
+fn configured_ollama_base(backend_port: u16) -> Result<String, String> {
+    if !network_isolation_enabled() {
+        return Ok(DEFAULT_OLLAMA_BASE.into());
+    }
+    if backend_port == DEFAULT_JARVIS_PORT {
+        return Err(format!(
+            "{} cannot use the production backend port when {} is enabled",
+            JARVIS_PORT_ENV, ISOLATION_ENV
+        ));
+    }
+    let raw = std::env::var(OLLAMA_URL_ENV).map_err(|_| {
+        format!(
+            "{} must be set when {} is enabled",
+            OLLAMA_URL_ENV, ISOLATION_ENV
+        )
+    })?;
+    let base = parse_ollama_base(&raw)?;
+    let ollama_port = base
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse::<u16>().ok())
+        .ok_or_else(|| format!("{} must include a numeric port", OLLAMA_URL_ENV))?;
+    if ollama_port == backend_port {
+        return Err(format!(
+            "{} must differ from {}",
+            OLLAMA_URL_ENV, JARVIS_PORT_ENV
+        ));
+    }
+    Ok(base)
+}
+
 fn jarvis_port() -> u16 {
     EFFECTIVE_JARVIS_PORT
         .get()
         .copied()
         .unwrap_or(DEFAULT_JARVIS_PORT)
+}
+
+fn ollama_base() -> &'static str {
+    EFFECTIVE_OLLAMA_BASE
+        .get()
+        .map(String::as_str)
+        .unwrap_or(DEFAULT_OLLAMA_BASE)
+}
+
+fn ollama_url(path: &str) -> String {
+    format!("{}{path}", ollama_base())
 }
 #[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
 const DESKTOP_UV_SYNC_COMMAND: &str =
@@ -811,7 +894,7 @@ fn should_persist_resolved_model(cfg: &InferenceConfig) -> bool {
 }
 
 async fn ollama_model_names() -> Vec<String> {
-    let url = format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT);
+    let url = ollama_url("/api/tags");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
@@ -825,7 +908,7 @@ async fn ollama_model_names() -> Vec<String> {
 }
 
 async fn pull_model(model: &str) -> Result<(), String> {
-    let url = format!("http://127.0.0.1:{}/api/pull", OLLAMA_PORT);
+    let url = ollama_url("/api/pull");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(600))
         .build()
@@ -1123,7 +1206,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             let mut sidecar_cmd = tokio::process::Command::new(&ollama_bin);
             sidecar_cmd
                 .arg("serve")
-                .env("OLLAMA_HOST", format!("127.0.0.1:{}", OLLAMA_PORT))
+                .env("OLLAMA_HOST", ollama_base().trim_start_matches("http://"))
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
             // Avoid LD_LIBRARY_PATH leak when running inside an AppImage (#455).
@@ -1138,7 +1221,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             backend.lock().await.ollama = Some(ChildHandle { child });
         }
 
-        let ollama_url = format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT);
+        let ollama_url = ollama_url("/api/tags");
         if !wait_for_url(&ollama_url, Duration::from_secs(30)).await {
             let mut s = status.lock().await;
             s.error = Some("Could not start Ollama. Install it from https://ollama.com".into());
@@ -1798,6 +1881,16 @@ async fn get_setup_status(state: tauri::State<'_, SharedStatus>) -> Result<Setup
 #[tauri::command]
 fn get_api_base() -> String {
     api_base()
+}
+
+#[tauri::command]
+fn get_ollama_api_base() -> String {
+    ollama_base().to_string()
+}
+
+#[tauri::command]
+fn is_network_isolation_enabled() -> bool {
+    network_isolation_enabled()
 }
 
 #[tauri::command]
@@ -2564,7 +2657,7 @@ async fn pull_ollama_model(model_name: String) -> Result<serde_json::Value, Stri
 /// Delete a model from Ollama.
 #[tauri::command]
 async fn delete_ollama_model(model_name: String) -> Result<serde_json::Value, String> {
-    let url = format!("http://127.0.0.1:{}/api/delete", OLLAMA_PORT);
+    let url = ollama_url("/api/delete");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
@@ -3387,7 +3480,15 @@ pub fn run() {
             return;
         }
     };
+    let ollama = match configured_ollama_base(port) {
+        Ok(base) => base,
+        Err(error) => {
+            eprintln!("Invalid desktop network isolation configuration: {error}");
+            return;
+        }
+    };
     let _ = EFFECTIVE_JARVIS_PORT.set(port);
+    let _ = EFFECTIVE_OLLAMA_BASE.set(ollama);
 
     let backend: SharedBackend = Arc::new(Mutex::new(BackendManager::default()));
     let configured_at_launch = match read_configured_inference_config() {
@@ -3511,6 +3612,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_setup_status,
             get_api_base,
+            get_ollama_api_base,
+            is_network_isolation_enabled,
             start_backend,
             stop_backend,
             reset_inference_source,
@@ -3563,8 +3666,8 @@ mod tests {
         format_extension_import_failure, format_missing_rust_toolchain, format_port_unavailable,
         format_uv_sync_failure, format_uv_sync_spawn_error, managed_cloud_key_names,
         matching_installed_model, model_names_match, normalize_host,
-        parse_configured_inference_config, parse_jarvis_port, parse_ollama_model_names,
-        persist_confirmed_inference_config_at, preferred_installed_model,
+        parse_configured_inference_config, parse_jarvis_port, parse_ollama_base,
+        parse_ollama_model_names, persist_confirmed_inference_config_at, preferred_installed_model,
         project_root_near_executable, reload_cloud_keys_for_owned_backend_at,
         should_persist_resolved_model, spawn_owned_child, stage_pending_inference_config_at,
         startup_installed_model, upsert_engine_host, uv_sync_stderr_tail, BackendManager,
@@ -3606,6 +3709,42 @@ mod tests {
         assert_ne!(isolated_port, DEFAULT_JARVIS_PORT);
         assert_eq!(parse_jarvis_port(None), Ok(DEFAULT_JARVIS_PORT));
         assert!(parse_jarvis_port(Some("80000")).is_err());
+    }
+
+    #[test]
+    fn isolated_ollama_endpoint_is_normalized_and_non_production() {
+        assert_eq!(
+            parse_ollama_base("http://localhost:43124"),
+            Ok("http://127.0.0.1:43124".into())
+        );
+        assert!(parse_ollama_base("http://127.0.0.1:8000").is_err());
+        assert!(parse_ollama_base("http://127.0.0.1:11434").is_err());
+    }
+
+    #[test]
+    fn isolated_ollama_endpoint_rejects_external_or_malformed_values() {
+        for value in [
+            "https://127.0.0.1:43124",
+            "http://192.168.1.10:43124",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:not-a-port",
+            "http://127.0.0.1:43124/api",
+        ] {
+            assert!(
+                parse_ollama_base(value).is_err(),
+                "expected endpoint to be rejected: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn isolated_endpoints_must_use_distinct_ports() {
+        let backend = parse_jarvis_port(Some("43123")).expect("valid backend port");
+        let ollama = parse_ollama_base("http://127.0.0.1:43124").expect("valid Ollama endpoint");
+        assert_ne!(
+            backend,
+            ollama.rsplit_once(':').unwrap().1.parse::<u16>().unwrap()
+        );
     }
     #[test]
     fn atlas_cloud_key_is_loaded_with_managed_desktop_keys() {

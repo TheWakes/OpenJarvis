@@ -26,6 +26,8 @@ import {
   fetchTtsHealth,
   getMemoryStats,
   getInferenceSource,
+  getOllamaBase,
+  isNetworkIsolationEnabled,
   setInferenceSource,
   getCloudKeyStatus,
   saveCloudKey,
@@ -43,10 +45,17 @@ const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
 function OllamaModelList() {
   const [models, setModels] = useState<Array<{ name: string; size: number }>>([]);
   useEffect(() => {
-    fetch('http://localhost:11434/api/tags')
+    let active = true;
+    getOllamaBase()
+      .then((base) => fetch(`${base}/api/tags`))
       .then(r => r.json())
-      .then(data => setModels((data.models || []).map((m: any) => ({ name: m.name, size: m.size }))))
-      .catch(() => setModels([]));
+      .then(data => {
+        if (active) setModels((data.models || []).map((m: any) => ({ name: m.name, size: m.size })));
+      })
+      .catch(() => {
+        if (active) setModels([]);
+      });
+    return () => { active = false; };
   }, []);
   if (models.length === 0) return <span className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>No models loaded</span>;
   return (
@@ -307,6 +316,7 @@ export function SettingsPage() {
 
   const handleCheckNow = useCallback(async () => {
     if (!(window as any).__TAURI_INTERNALS__) return;
+    if (isNetworkIsolationEnabled()) return;
     setUpdateCheckState('checking');
     try {
       const { check } = await import('@tauri-apps/plugin-updater');

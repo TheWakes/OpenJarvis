@@ -44,13 +44,19 @@ export async function saveCloudKey(keyName: string, keyValue: string): Promise<v
 // This avoids hardcoding the port — the Rust backend is the single
 // source of truth for JARVIS_PORT.
 let _tauriApiBase: string | null = null;
+let _ollamaApiBase: string | null = null;
+let _networkIsolationEnabled = false;
 
 /** Pre-fetch the API base URL from the Tauri backend (call once at init). */
 export async function initApiBase(): Promise<void> {
   if (!isTauri()) return;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    _tauriApiBase = await invoke<string>('get_api_base');
+    [_tauriApiBase, _ollamaApiBase, _networkIsolationEnabled] = await Promise.all([
+      invoke<string>('get_api_base'),
+      invoke<string>('get_ollama_api_base'),
+      invoke<boolean>('is_network_isolation_enabled'),
+    ]);
   } catch {
     // Command may not exist on older builds; fall through to default.
   }
@@ -70,12 +76,23 @@ const getSettingsApiUrl = (): string => {
 };
 
 export const getBase = (): string => {
+  if (_networkIsolationEnabled) return _tauriApiBase || '';
   const settingsUrl = getSettingsApiUrl();
   if (settingsUrl) return settingsUrl;
   if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;
   if (isTauri()) return _tauriApiBase || DESKTOP_API_FALLBACK;
   return '';
 };
+
+export const isNetworkIsolationEnabled = (): boolean => _networkIsolationEnabled;
+
+export async function getOllamaBase(): Promise<string> {
+  if (_ollamaApiBase) return _ollamaApiBase;
+  if (!isTauri()) return 'http://127.0.0.1:11434';
+  const { invoke } = await import('@tauri-apps/api/core');
+  _ollamaApiBase = await invoke<string>('get_ollama_api_base');
+  return _ollamaApiBase;
+}
 
 // Resolve the local server API key (OPENJARVIS_API_KEY). When `jarvis serve`
 // is started with a key, AuthMiddleware 401s every /v1 and /api request that
@@ -278,7 +295,7 @@ export async function preloadModel(modelName: string, owner?: string): Promise<v
     return;
   }
   // Trigger Ollama to load the model into memory (empty prompt, no generation).
-  const ollamaUrl = 'http://127.0.0.1:11434';
+  const ollamaUrl = await getOllamaBase();
   try {
     const res = await fetch(`${ollamaUrl}/api/generate`, {
       method: 'POST',

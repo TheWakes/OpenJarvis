@@ -18,7 +18,7 @@
  */
 
 import posthog from 'posthog-js';
-import { apiFetch } from './api';
+import { apiFetch, isNetworkIsolationEnabled } from './api';
 
 /**
  * Mirror of the Python event catalog (src/openjarvis/analytics/events.py
@@ -98,6 +98,7 @@ export async function saveAnalyticsPreference(enabled: boolean): Promise<void> {
  * Idempotent — safe to call multiple times.
  */
 export async function initAnalytics(force = false): Promise<void> {
+  if (isNetworkIsolationEnabled()) return;
   if (initialized && !force) return;
   const currentGeneration = ++generation;
   initialized = true; // claim the slot even on failure paths

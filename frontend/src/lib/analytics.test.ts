@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   apiFetch: vi.fn(),
+  isNetworkIsolationEnabled: vi.fn(),
   init: vi.fn(),
   capture: vi.fn(),
   identify: vi.fn(),
@@ -9,7 +10,10 @@ const mocks = vi.hoisted(() => ({
   opt_in_capturing: vi.fn(),
   opt_out_capturing: vi.fn(),
 }));
-vi.mock('./api', () => ({ apiFetch: mocks.apiFetch }));
+vi.mock('./api', () => ({
+  apiFetch: mocks.apiFetch,
+  isNetworkIsolationEnabled: mocks.isNetworkIsolationEnabled,
+}));
 vi.mock('posthog-js', () => ({
   default: {
     init: mocks.init,
@@ -32,6 +36,7 @@ const response = (enabled: boolean) => ({
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
+  mocks.isNetworkIsolationEnabled.mockReturnValue(false);
   let sdkInitialized = false;
   mocks.init.mockImplementation((_key, config) => {
     // Match PostHog: later init() calls do not call loaded again.

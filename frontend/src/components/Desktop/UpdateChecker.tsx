@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { isNetworkIsolationEnabled } from '../../lib/api';
 
 type UpdateState = 'idle' | 'available' | 'downloading' | 'ready' | 'error';
 
@@ -32,7 +33,7 @@ export function UpdateChecker() {
   const updateRef = useRef<any>(null);
 
   const checkForUpdate = useCallback(async () => {
-    if (isAutoUpdateDisabled()) return;
+    if (isAutoUpdateDisabled() || isNetworkIsolationEnabled()) return;
     try {
       const { check } = await import('@tauri-apps/plugin-updater');
       const update = await check();
@@ -52,6 +53,7 @@ export function UpdateChecker() {
       return;
     }
     if (isAutoUpdateDisabled()) return;
+    if (isNetworkIsolationEnabled()) return;
 
     // Local dev escape hatch: skip the auto-update poll if explicitly
     // disabled. Vite exposes any ``VITE_``-prefixed env var on
