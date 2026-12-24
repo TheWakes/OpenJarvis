@@ -1,0 +1,154 @@
+name: Windows native wheel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-native-wheel
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build openjarvis_rust wheel
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      APPROVED_SOURCE_SHA: 684bf40eb109f23fbfb48d4db1609e6ccf58e6d2
+    steps:
+      - name: Checkout approved source
+        uses: actions/checkout@v4
+        with:
+          ref: 684bf40eb109f23fbfb48d4db1609e6ccf58e6d2
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify approved source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual = (git rev-parse HEAD).Trim()
+          if ($actual -ne $env:APPROVED_SOURCE_SHA) {
+            throw "Checked out $actual instead of $env:APPROVED_SOURCE_SHA"
+          }
+
+      - name: Set up Python 3.12 x64
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Install Rust MSVC toolchain
+        uses: dtolnay/rust-toolchain@1.89.0
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install locked build dependencies
+        shell: pwsh
+        run: uv sync --locked --extra dev --extra server
+
+      - name: Verify hosted build architecture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          uv run --locked --no-sync python -c "import platform, sys; assert platform.machine().lower() in ('amd64', 'x86_64'); assert sys.version_info[:2] == (3, 12); print(platform.platform()); print(sys.version)"
+          if ((uv run --locked --no-sync maturin --version) -notmatch 'maturin 1\.16\.') {
+            throw 'maturin 1.16 is required'
+          }
+
+      - name: Build native wheel
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          uv run --locked --no-sync maturin build `
+            --release `
+            --manifest-path rust/crates/openjarvis-python/Cargo.toml `
+            --out dist
+
+      - name: Verify wheel metadata and checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wheels = @(Get-ChildItem -LiteralPath dist -Filter '*.whl' -File)
+          if ($wheels.Count -ne 1) {
+            throw "Expected exactly one wheel, found $($wheels.Count)"
+          }
+          $wheel = $wheels[0]
+          $expectedName = 'openjarvis_rust-0.1.0-cp312-cp312-win_amd64.whl'
+          if ($wheel.Name -ne $expectedName) {
+            throw "Unexpected wheel filename: $($wheel.Name)"
+          }
+          $metadata = uv run --locked --no-sync python -c @"
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          wheel = Path(r"$($wheel.FullName)")
+          with zipfile.ZipFile(wheel) as archive:
+              names = archive.namelist()
+              metadata = next(
+                  archive.read(name).decode("utf-8")
+                  for name in names
+                  if name.endswith(".dist-info/METADATA")
+              )
+          assert "Name: openjarvis-rust" in metadata
+          assert "Version: 0.1.0" in metadata
+          assert wheel.name == "openjarvis_rust-0.1.0-cp312-cp312-win_amd64.whl"
+          print("wheel metadata OK")
+          "@
+          if ($LASTEXITCODE -ne 0) {
+            throw $metadata
+          }
+          $hash = (Get-FileHash -LiteralPath $wheel.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          @"
+          source_commit=$env:APPROVED_SOURCE_SHA
+          wheel=$($wheel.Name)
+          sha256=$hash
+          python=3.12
+          architecture=win_amd64
+          "@ | Set-Content -LiteralPath dist\openjarvis_rust-wheel.sha256 -Encoding ascii
+          Write-Output "wheel=$($wheel.Name)"
+          Write-Output "sha256=$hash"
+
+      - name: Validate wheel in isolated Python environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          uv venv --python 3.12 .wheel-validation
+          $python = (Resolve-Path .wheel-validation\Scripts\python.exe).Path
+          $wheel = (Get-ChildItem -LiteralPath dist -Filter '*.whl' -File).FullName
+          uv pip install --python $python --no-deps $wheel
+          & $python -c @'
+          import platform
+          import sys
+          import sysconfig
+          import openjarvis_rust
+
+          assert platform.machine().lower() in {"amd64", "x86_64"}
+          assert sys.version_info[:2] == (3, 12)
+          suffix = sysconfig.get_config_var("EXT_SUFFIX")
+          assert suffix and "cp312" in suffix, suffix
+          assert openjarvis_rust.__name__ == "openjarvis_rust"
+          print(f"import={openjarvis_rust.__file__}")
+          print(f"abi={suffix}")
+          print(f"architecture={platform.machine()}")
+          '@
+
+      - name: Upload verified wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-wheel-${{ github.run_id }}
+          path: |
+            dist/*.whl
+            dist/openjarvis_rust-wheel.sha256
+          if-no-files-found: error
+          retention-days: 14
