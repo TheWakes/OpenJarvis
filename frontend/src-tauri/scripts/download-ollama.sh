@@ -19,6 +19,7 @@
 set -euo pipefail
 
 BINARIES_DIR="$(cd "$(dirname "$0")/../binaries" 2>/dev/null && pwd || echo "$(dirname "$0")/../binaries")"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$BINARIES_DIR"
 
 # Determine target triple
@@ -64,35 +65,95 @@ case "$TARGET" in
 esac
 OUT_FILE="$BINARIES_DIR/ollama-${TARGET}${SUFFIX}"
 RUNTIME_DIR="$BINARIES_DIR/ollama-runtime-${TARGET}"
+CACHE_DIGEST_FILE="$BINARIES_DIR/ollama-runtime-${TARGET}.sha256"
+MANIFEST_FILE="$SCRIPT_DIR/../runtime-manifests/windows-x64.json"
+VERIFY_SCRIPT="$SCRIPT_DIR/verify-windows-runtime.py"
+
+if command -v python >/dev/null 2>&1; then
+    PYTHON_BIN="$(command -v python)"
+elif command -v python3 >/dev/null 2>&1; then
+    PYTHON_BIN="$(command -v python3)"
+else
+    PYTHON_BIN=""
+fi
+
+manifest_value() {
+    if [ -z "$PYTHON_BIN" ] || [ ! -f "$MANIFEST_FILE" ]; then
+        echo "Python and the Windows x64 runtime manifest are required for deterministic staging." >&2
+        exit 1
+    fi
+    "$PYTHON_BIN" -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))[sys.argv[2]])' \
+        "$MANIFEST_FILE" "$1"
+}
+
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print tolower($1)}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print tolower($1)}'
+    else
+        echo "No SHA-256 utility is available." >&2
+        exit 1
+    fi
+}
+
+if [ "$TARGET" = "x86_64-pc-windows-msvc" ] && [ -z "$PYTHON_BIN" ]; then
+    echo "Python is required for deterministic Windows x64 runtime validation." >&2
+    exit 1
+fi
 
 # Windows inference also needs the archive's DLLs and lib/ollama runners.
+if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
+    EXPECTED_SHA256="$(manifest_value archive_sha256)"
+fi
+
 if [ -f "$OUT_FILE" ] && { [ "$SUFFIX" != ".exe" ] || [ -d "$RUNTIME_DIR/lib/ollama" ]; }; then
-    echo "Already exists: $OUT_FILE"
-    echo "Delete it first to re-download."
-    exit 0
+    if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
+        CACHED_SHA256=""
+        if [ -f "$CACHE_DIGEST_FILE" ]; then
+            CACHED_SHA256="$(grep -o '"archive_sha256": "[^"]*"' "$CACHE_DIGEST_FILE" | sed 's/.*"archive_sha256": "//; s/"$//' || true)"
+        fi
+        if [ "$CACHED_SHA256" = "$(printf '%s' "$EXPECTED_SHA256" | tr '[:upper:]' '[:lower:]')" ] \
+            && "$PYTHON_BIN" "$VERIFY_SCRIPT" --sidecar "$OUT_FILE" --runtime "$RUNTIME_DIR" \
+                --manifest "$MANIFEST_FILE" --cache-metadata "$CACHE_DIGEST_FILE"; then
+            echo "Already exists with authenticated provenance and passed manifest validation: $OUT_FILE"
+            exit 0
+        fi
+        echo "Existing Windows x64 runtime is missing authenticated provenance or failed validation; restaging." >&2
+        rm -f "$OUT_FILE"
+        rm -rf "$RUNTIME_DIR"
+        rm -f "$CACHE_DIGEST_FILE"
+    else
+        echo "Already exists: $OUT_FILE"
+        echo "Delete it first to re-download."
+        exit 0
+    fi
 fi
 
 # Map target triple to Ollama release asset
-RELEASE_URL="https://github.com/ollama/ollama/releases/latest/download"
-
 case "$TARGET" in
     *apple-darwin)
+        RELEASE_URL="https://github.com/ollama/ollama/releases/latest/download"
         ASSET_URL="${RELEASE_URL}/ollama-darwin.tgz"
         ARCHIVE_TYPE="tgz"
         ;;
     x86_64-unknown-linux-gnu)
+        RELEASE_URL="https://github.com/ollama/ollama/releases/latest/download"
         ASSET_URL="${RELEASE_URL}/ollama-linux-amd64.tar.zst"
         ARCHIVE_TYPE="zst"
         ;;
     aarch64-unknown-linux-gnu)
+        RELEASE_URL="https://github.com/ollama/ollama/releases/latest/download"
         ASSET_URL="${RELEASE_URL}/ollama-linux-arm64.tar.zst"
         ARCHIVE_TYPE="zst"
         ;;
     x86_64-pc-windows-msvc)
-        ASSET_URL="${RELEASE_URL}/ollama-windows-amd64.zip"
+        ASSET_URL="$(manifest_value archive_url)"
+        EXPECTED_SHA256="$(manifest_value archive_sha256)"
         ARCHIVE_TYPE="zip"
         ;;
     aarch64-pc-windows-msvc)
+        RELEASE_URL="https://github.com/ollama/ollama/releases/latest/download"
         ASSET_URL="${RELEASE_URL}/ollama-windows-arm64.zip"
         ARCHIVE_TYPE="zip"
         ;;
@@ -108,6 +169,18 @@ trap 'rm -rf "$OLLAMA_TMP_DIR"' EXIT
 echo "Downloading: $ASSET_URL"
 ARCHIVE_FILE="$OLLAMA_TMP_DIR/ollama-archive"
 curl -fSL --progress-bar "$ASSET_URL" -o "$ARCHIVE_FILE"
+if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
+    ACTUAL_SHA256="$(sha256_file "$ARCHIVE_FILE")"
+    if [ "$ACTUAL_SHA256" != "$(printf '%s' "$EXPECTED_SHA256" | tr '[:upper:]' '[:lower:]')" ]; then
+        echo "Archive SHA-256 mismatch: expected $EXPECTED_SHA256, got $ACTUAL_SHA256" >&2
+        exit 1
+    fi
+    echo "Verified archive SHA-256: $ACTUAL_SHA256"
+    if ! "$PYTHON_BIN" "$VERIFY_SCRIPT" --archive "$ARCHIVE_FILE"; then
+        echo "Archive ZIP safety validation failed." >&2
+        exit 1
+    fi
+fi
 
 echo "Extracting..."
 case "$ARCHIVE_TYPE" in
@@ -179,6 +252,10 @@ fi
 
 cp "$OLLAMA_BIN" "$OUT_FILE"
 chmod +x "$OUT_FILE"
+if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
+    "$PYTHON_BIN" "$VERIFY_SCRIPT" --sidecar "$OUT_FILE" --runtime "$RUNTIME_DIR" \
+        --manifest "$MANIFEST_FILE" --cache-metadata "$CACHE_DIGEST_FILE" --write-cache
+fi
 
 echo "Saved to: $OUT_FILE"
 ls -lh "$OUT_FILE"
