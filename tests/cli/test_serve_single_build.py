@@ -102,6 +102,7 @@ def _run_serve(
     set_system_spy,
     security_primitives=None,
     channel_backend=None,
+    agent_name=None,
 ):
     """Invoke ``jarvis serve`` with all heavy/blocking pieces stubbed out.
 
@@ -129,6 +130,8 @@ def _run_serve(
     config.channel.enabled = channel_backend is not None
     if channel_backend is not None:
         config.channel.default_channel = "test-channel"
+    if agent_name is not None:
+        config.server.agent = agent_name
     config.skills.enabled = False
     config.server.host = "127.0.0.1"
     config.server.port = 8123
@@ -225,6 +228,28 @@ def test_serve_passes_environment_cors_origins(tmp_path, monkeypatch):
         "https://frontend.example",
         "https://admin.example",
     ]
+
+
+def test_serve_wires_desktop_approval_callback(tmp_path, monkeypatch):
+    """Tool-capable desktop agents receive the fail-closed approval bridge."""
+    create_app = MagicMock(return_value=MagicMock())
+
+    with patch("openjarvis.server.app.create_app", create_app):
+        result = _run_serve(
+            tmp_path,
+            monkeypatch,
+            build_spy=MagicMock(),
+            set_system_spy=MagicMock(),
+            agent_name="orchestrator",
+        )
+
+    assert result.exit_code == 0, result.output
+    agent = create_app.call_args.kwargs["agent"]
+    assert agent._executor._interactive is True
+    assert callable(agent._executor._confirm_callback)
+    bridge = create_app.call_args.kwargs["approval_bridge"]
+    assert bridge is not None
+    bridge.close()
 
 
 def test_executor_receives_required_system_attrs(tmp_path, monkeypatch):

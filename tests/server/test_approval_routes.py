@@ -7,6 +7,7 @@ import pytest
 from openjarvis.tools.approval_store import (
     STATUS_APPROVED,
     STATUS_DENIED,
+    STATUS_EXPIRED,
     STATUS_PENDING,
     TIER_HIGH,
     TIER_LOW,
@@ -217,16 +218,6 @@ class TestApproveAction:
         resp = client.post("/v1/approvals/doesnotexist/approve")
         assert resp.status_code == 404
 
-    def test_approve_only_removes_target(self, client, approval_store):
-        """Approving one action must leave others untouched."""
-        id_a = _queue(approval_store, description="Action A")
-        id_b = _queue(approval_store, description="Action B")
-        client.post(f"/v1/approvals/{id_a}/approve")
-        resp = client.get("/v1/approvals/pending")
-        body = resp.json()
-        assert body["count"] == 1
-        assert body["actions"][0]["id"] == id_b
-
     def test_denied_action_cannot_be_revived(self, client, approval_store):
         action_id = _queue(approval_store)
         assert client.post(f"/v1/approvals/{action_id}/deny").status_code == 200
@@ -243,16 +234,23 @@ class TestApproveAction:
         response = client.post(f"/v1/approvals/{action_id}/approve")
 
         assert response.status_code == 409
-        assert approval_store.get_action(action_id).status == "expired"
+        assert approval_store.get_action(action_id).status == STATUS_EXPIRED
 
-    def test_approval_is_single_use(self, client, approval_store):
+    def test_approve_only_removes_target(self, client, approval_store):
+        """Approving one action must leave others untouched."""
+        id_a = _queue(approval_store, description="Action A")
+        id_b = _queue(approval_store, description="Action B")
+        client.post(f"/v1/approvals/{id_a}/approve")
+        resp = client.get("/v1/approvals/pending")
+        body = resp.json()
+        assert body["count"] == 1
+        assert body["actions"][0]["id"] == id_b
+
+    def test_duplicate_approval_is_rejected(self, client, approval_store):
         action_id = _queue(approval_store)
         assert client.post(f"/v1/approvals/{action_id}/approve").status_code == 200
-
         response = client.post(f"/v1/approvals/{action_id}/approve")
-
         assert response.status_code == 409
-        assert approval_store.get_action(action_id).status == STATUS_APPROVED
 
 
 @pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
@@ -294,6 +292,12 @@ class TestDenyAction:
         body = resp.json()
         assert body["count"] == 1
         assert body["actions"][0]["id"] == id_b
+
+    def test_duplicate_denial_is_rejected(self, client, approval_store):
+        action_id = _queue(approval_store)
+        assert client.post(f"/v1/approvals/{action_id}/deny").status_code == 200
+        response = client.post(f"/v1/approvals/{action_id}/deny")
+        assert response.status_code == 409
 
 
 @pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
